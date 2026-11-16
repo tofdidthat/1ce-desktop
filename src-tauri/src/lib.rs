@@ -5,6 +5,7 @@ mod production_timer;
 mod rename;
 mod render;
 mod scanner;
+mod task_overlay;
 
 use serde::Serialize;
 use tauri::Manager;
@@ -48,6 +49,7 @@ pub fn run() {
             app.manage(timer);
             production_timer::sync_tray(app.handle())
                 .map_err(|error| std::io::Error::other(error))?;
+            task_overlay::setup(app.handle()).map_err(|error| std::io::Error::other(error))?;
             production_timer::start_checkpoint_worker(app.handle());
             Ok(())
         })
@@ -108,8 +110,11 @@ pub fn run() {
             production_timer::production_timer_update,
             production_timer::production_timer_delete,
             production_timer::production_timer_hide,
+            production_timer::production_timer_set_queue_mode,
             production_timer::production_timer_open_history,
-            production_timer::production_timer_show
+            production_timer::production_timer_show,
+            task_overlay::task_overlay_set_expanded,
+            task_overlay::task_overlay_drag
         ])
         .run(tauri::generate_context!())
         .expect("failed to run 1CE Desktop");

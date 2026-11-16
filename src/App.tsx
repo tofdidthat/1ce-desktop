@@ -7,6 +7,7 @@ import { smartRenamePreview } from './smart-rename-preview';
 import { QueueTitle } from './QueueTitle';
 import { DeliveryPanel, DeliveryRecovery, type DeliveryReceipt } from './DeliveryPanel';
 import { ProductionTimerHistory, type TimerSnapshot } from './ProductionTimer';
+import { BEAT_QUEUE_EVENT, publishBeatQueue, readBeatQueue, type BeatFolder } from './beat-queue-state';
 import {
   ArrowDownToLine, Check, CircleAlert,
   CircleHelp, CloudUpload, FileAudio2, FolderClosed,
@@ -15,23 +16,7 @@ import {
 
 type Section = 'organize' | 'upload' | 'timer' | 'settings';
 type AudioFormat = 'wav' | 'mp3' | 'both';
-type ScanState = 'ready' | 'missing' | 'multiple' | 'invalid';
-type BeatFolder = {
-  folder: string;
-  folderName: string;
-  projectFile: string | null;
-  projectCount: number;
-  state: ScanState;
-  detail: string;
-  bpm?: number | null;
-  bpmSource?: string | null;
-  bpmWarning?: string | null;
-  namePreview?: string | null;
-  missingKey?: boolean;
-  needsTempoReview?: boolean;
-  displayName?: string;
-  keyHint?: string;
-};
+type ScanState = BeatFolder['state'];
 type AppStatus = { version: string; scanOnly: boolean; exportEngineReady: boolean };
 type RenamePlan = { id: string; oldFolder: string; newFolder: string; oldFile: string; newFile: string };
 type ExportConfig = { executable: string; mp3Folder: string; stemsFolder: string; projectsFolder: string; compatibilityMode: boolean };
@@ -86,7 +71,7 @@ function NavItem({ label, Icon, active, onClick }: {
 
 export default function App() {
   const [section, setSection] = useState<Section>('organize');
-  const [folders, setFolders] = useState<BeatFolder[]>([]);
+  const [folders, setFolders] = useState<BeatFolder[]>(() => readBeatQueue());
   const [manualNames, setManualNames] = useState<Record<string, string>>({});
   const renameName = (beat: BeatFolder) => manualNames[beat.folder] || (smartRename ? beat.namePreview : null);
   const [showExamples, setShowExamples] = useState(browserPreview);
@@ -142,6 +127,19 @@ export default function App() {
     };
     void poll(); const timer = window.setInterval(() => void poll(), 1000);
     return () => { disposed = true; window.clearInterval(timer); };
+  }, []);
+
+  useEffect(() => {
+    void publishBeatQueue(folders);
+  }, [folders]);
+
+  useEffect(() => {
+    if (browserPreview) return;
+    let stop: (() => void) | undefined;
+    void listen<{ folders: BeatFolder[] }>(BEAT_QUEUE_EVENT, ({ payload }) => {
+      setFolders(current => JSON.stringify(current) === JSON.stringify(payload.folders) ? current : payload.folders);
+    }).then(unlisten => { stop = unlisten; });
+    return () => stop?.();
   }, []);
 
   useEffect(() => {

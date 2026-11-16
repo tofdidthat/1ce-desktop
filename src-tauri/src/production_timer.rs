@@ -9,13 +9,14 @@ use std::{
 use tauri::{
     menu::MenuBuilder,
     tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
     WebviewWindowBuilder,
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 const TIMER_WINDOW: &str = "production-timer";
 const TIMER_TRAY: &str = "production-timer";
+const SHOW_TASKS: &str = "show-tasks";
 const OPEN_DESKTOP: &str = "open-desktop";
 const QUIT_DESKTOP: &str = "quit-desktop";
 
@@ -266,7 +267,12 @@ fn timer_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
     Ok(window)
 }
 
-fn fit_to_monitor(app: &AppHandle, anchor: PhysicalPosition<f64>) -> PhysicalPosition<i32> {
+fn fit_to_monitor(
+    app: &AppHandle,
+    anchor: PhysicalPosition<f64>,
+    logical_width: f64,
+    logical_height: f64,
+) -> PhysicalPosition<i32> {
     let monitors = app.available_monitors().unwrap_or_default();
     let monitor = monitors
         .iter()
@@ -280,13 +286,16 @@ fn fit_to_monitor(app: &AppHandle, anchor: PhysicalPosition<f64>) -> PhysicalPos
         })
         .or_else(|| monitors.first());
     let Some(monitor) = monitor else {
-        return PhysicalPosition::new(anchor.x as i32 - 320, anchor.y as i32 - 158);
+        return PhysicalPosition::new(
+            anchor.x as i32 - logical_width as i32,
+            anchor.y as i32 - logical_height as i32,
+        );
     };
     let work = monitor.work_area();
     let scale = monitor.scale_factor();
     let size = PhysicalSize::new(
-        (320.0 * scale).round() as u32 + 2,
-        (158.0 * scale).round() as u32 + 2,
+        (logical_width * scale).round() as u32 + 2,
+        (logical_height * scale).round() as u32 + 2,
     );
     let monitor_right = monitor.position().x + monitor.size().width as i32;
     let work_right = work.position.x + work.size.width as i32;
@@ -319,8 +328,15 @@ fn fit_to_monitor(app: &AppHandle, anchor: PhysicalPosition<f64>) -> PhysicalPos
 
 fn show_window(app: &AppHandle, anchor: PhysicalPosition<f64>) -> Result<(), String> {
     let window = timer_window(app)?;
+    let inner = window.inner_size().map_err(|e| e.to_string())?;
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
     window
-        .set_position(fit_to_monitor(app, anchor))
+        .set_position(fit_to_monitor(
+            app,
+            anchor,
+            inner.width as f64 / scale,
+            inner.height as f64 / scale,
+        ))
         .map_err(|e| e.to_string())?;
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())
@@ -350,6 +366,7 @@ pub fn sync_tray(app: &AppHandle) -> Result<(), String> {
         let app_handle = app.clone();
         let menu = MenuBuilder::new(app)
             .text(OPEN_DESKTOP, "Open 1CE Desktop")
+            .text(SHOW_TASKS, "Show Tasks")
             .text(QUIT_DESKTOP, "Quit 1CE Desktop")
             .build()
             .map_err(|e| e.to_string())?;
@@ -369,6 +386,9 @@ pub fn sync_tray(app: &AppHandle) -> Result<(), String> {
                             let _ = window.show();
                             let _ = window.set_focus();
                         }
+                    }
+                    SHOW_TASKS => {
+                        let _ = crate::task_overlay::show_collapsed(app);
                     }
                     QUIT_DESKTOP => {
                         checkpoint_now(app);
@@ -652,6 +672,26 @@ pub fn production_timer_hide(app: AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(TIMER_WINDOW) {
         window.hide().map_err(|e| e.to_string())?;
     }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn production_timer_set_queue_mode(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let window = timer_window(&app)?;
+    let (width, height) = if enabled { (158.0, 320.0) } else { (320.0, 158.0) };
+    let position = window.outer_position().map_err(|e| e.to_string())?;
+    let size = window.inner_size().map_err(|e| e.to_string())?;
+    let anchor = PhysicalPosition::new(
+        (position.x as f64 + size.width as f64 / 2.0) as f64,
+        (position.y as f64 + size.height as f64 / 2.0) as f64,
+    );
+    let logical_size = LogicalSize::new(width, height);
+    window.set_min_size(None::<LogicalSize<f64>>).map_err(|e| e.to_string())?;
+    window.set_max_size(None::<LogicalSize<f64>>).map_err(|e| e.to_string())?;
+    window.set_size(logical_size).map_err(|e| e.to_string())?;
+    window.set_min_size(Some(logical_size)).map_err(|e| e.to_string())?;
+    window.set_max_size(Some(logical_size)).map_err(|e| e.to_string())?;
+    window.set_position(fit_to_monitor(&app, anchor, width, height)).map_err(|e| e.to_string())?;
     Ok(())
 }
 

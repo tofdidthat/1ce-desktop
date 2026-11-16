@@ -98,4 +98,23 @@ html.timer-view,html.timer-view body,html.timer-view #root{background:#09080e}
 .timer-clock button:not(.timer-primary){background:#ffffff08;border-color:#ffffff10;color:#f5f3ff}
 .timer-clock button:not(.timer-primary):hover:not(:disabled){background:#ffffff12}
 .timer-records-link{letter-spacing:.06em}
+.timer-popover.queue-mode{width:158px;height:320px;grid-template-columns:minmax(0,1fr);grid-template-rows:20px minmax(0,1fr);grid-template-areas:"head" "queue";gap:5px;padding:6px;background:#09080e}
+.timer-popover.queue-mode .timer-beat-queue{grid-area:queue;width:100%;height:auto;min-height:0;border-radius:12px;background:#ffffff06;border-color:#ffffff0b}
+.timer-popover.queue-mode .queue-heading{padding:7px 7px 6px;gap:4px}
+.timer-popover.queue-mode .queue-heading-title .panel-overline{font-size:8px}
+.timer-popover.queue-mode .queue-heading-title h2{font-size:12px;margin:4px 0 0;gap:4px}
+.timer-queue-add{display:flex;align-items:center;gap:3px;padding:4px 5px;border:1px solid #ffffff12;border-radius:7px;background:#ffffff08;color:#c4b5fd;font:inherit;font-size:8px;white-space:nowrap}
+.timer-queue-add:disabled{opacity:.5;cursor:wait}
+.timer-popover.queue-mode .queue-list{min-height:0}
+.timer-popover.queue-mode .queue-row{padding:6px 6px;gap:5px}
+.timer-popover.queue-mode .queue-file-symbol{width:20px;height:20px;flex-basis:20px}
+.timer-popover.queue-mode .queue-item-top{gap:3px}
+.timer-popover.queue-mode .queue-item-top strong{font-size:9px}
+.timer-popover.queue-mode .queue-meta{font-size:8px}
+.timer-popover.queue-mode .queue-footer{padding:6px 7px}
+.timer-popover.queue-mode .queue-footer p{margin:0}
+.timer-popover.queue-mode .queue-empty{min-height:180px}
+.timer-popover.queue-mode .remove-button{display:grid;place-items:center;width:22px;height:22px;flex:0 0 22px;border:0;border-radius:5px;background:transparent;color:#8a8596}
+.timer-popover.queue-mode .remove-button:hover{background:#ffffff0b;color:#f5f3ff}
+.timer-popover.queue-mode .queue-error{color:#e79aa4}
 .timer-history-summary,.timer-manual-entry,.timer-history-list{border-radius:16px;background:#ffffff06;border-color:#ffffff0b}

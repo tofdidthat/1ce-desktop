@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { confirm } from '@tauri-apps/plugin-dialog';
-import { ChevronLeft, ChevronRight, Clock3, Pin, PinOff, Plus, Trash2, X } from 'lucide-react';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { confirm, open } from '@tauri-apps/plugin-dialog';
+import { ChevronLeft, ChevronRight, Clock3, FolderPlus, ListMusic, Pin, PinOff, Plus, Trash2, X } from 'lucide-react';
+import { BEAT_QUEUE_EVENT, publishBeatQueue, readBeatQueue, type BeatFolder } from './beat-queue-state';
 import './production-timer.css';
 
 type Kind = 'beat' | 'loop';
@@ -53,6 +56,7 @@ export function ProductionTimerPopover() {
   const { data, error, act } = useTimerSnapshot(true);
   const [pinned, setPinned] = useState(true);
   const [windowError, setWindowError] = useState('');
+  const [queueMode, setQueueMode] = useState(false);
   const togglePin = async () => {
     try {
       await getCurrentWindow().setAlwaysOnTop(!pinned);
@@ -61,21 +65,102 @@ export function ProductionTimerPopover() {
     } catch (cause) { setWindowError(String(cause)); }
   };
   const [kind, setKind] = useState<Kind>('beat');
+  const [folders, setFolders] = useState<BeatFolder[]>(() => readBeatQueue());
+  const [queueBusy, setQueueBusy] = useState(false);
+  const [queueError, setQueueError] = useState('');
+  const [draggingFolders, setDraggingFolders] = useState(false);
+  const queuePanelRef = useRef<HTMLElement | null>(null);
+  const sameQueue = (left: BeatFolder[], right: BeatFolder[]) => JSON.stringify(left) === JSON.stringify(right);
+  const setQueue = (next: BeatFolder[]) => { setFolders(next); void publishBeatQueue(next); };
+  const scanFolders = async (picked: string[]) => {
+    if (queueBusy || !picked.length) return;
+    const paths = [...new Set([...folders.map(item => item.folder), ...picked])];
+    if (paths.length > 250) { setQueueError('The queue supports up to 250 folders.'); return; }
+    setQueueBusy(true); setQueueError('');
+    try {
+      const template = window.localStorage.getItem('onece.filenameTemplate') || '{name} {bpm} {key} {producer}';
+      const scanned = await call<BeatFolder[]>('scan_beat_folders', { paths, template });
+      setQueue(scanned);
+    } catch (cause) { setQueueError(String(cause)); }
+    finally { setQueueBusy(false); }
+  };
+  const chooseFolders = async () => {
+    try {
+      const selected = await open({ title: 'Add beat folders', directory: true, multiple: true });
+      if (selected) void scanFolders(Array.isArray(selected) ? selected : [selected]);
+    } catch (cause) { setQueueError(String(cause)); }
+  };
+  const toggleQueueMode = async () => {
+    const next = !queueMode;
+    try {
+      await call('production_timer_set_queue_mode', { enabled: next });
+      setQueueMode(next);
+      setQueueError('');
+    } catch (cause) { setQueueError(String(cause)); }
+  };
   useEffect(() => {
     const close = () => void call('production_timer_hide');
     const key = (event: KeyboardEvent) => { if (event.key === 'Escape') close(); };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, []);
+  useEffect(() => {
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    void listen<{ folders: BeatFolder[] }>(BEAT_QUEUE_EVENT, ({ payload }) => {
+      setFolders(current => sameQueue(current, payload.folders) ? current : payload.folders);
+    }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; });
+    return () => { disposed = true; stop?.(); };
+  }, []);
+  useEffect(() => {
+    if (!queueMode) return;
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    const contains = (position: { x: number; y: number }) => {
+      const rect = queuePanelRef.current?.getBoundingClientRect();
+      if (!rect) return false;
+      const scale = window.devicePixelRatio || 1;
+      const x = position.x / scale, y = position.y / scale;
+      return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+    };
+    void getCurrentWebview().onDragDropEvent(({ payload }) => {
+      if (payload.type === 'leave') { setDraggingFolders(false); return; }
+      if (payload.type === 'drop') {
+        setDraggingFolders(false);
+        if (contains(payload.position)) void scanFolders(payload.paths);
+      } else setDraggingFolders(contains(payload.position));
+    }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; })
+      .catch(cause => { if (!disposed) setQueueError(`Drag and drop unavailable: ${String(cause)}`); });
+    return () => { disposed = true; stop?.(); setDraggingFolders(false); };
+  }, [queueMode, folders, queueBusy]);
   const active = data.active;
-  return <main className="timer-popover">
+  return <main className={`timer-popover${queueMode ? ' queue-mode' : ''}`}>
     <header className="timer-popover-head">
-      <strong className="timer-drag" data-tauri-drag-region><i className="timer-live-dot" data-state={active ? active.running ? 'running' : 'paused' : 'idle'} />1CE Tracker</strong>
+      <strong className="timer-drag" data-tauri-drag-region><i className="timer-live-dot" data-state={active ? active.running ? 'running' : 'paused' : 'idle'} />{queueMode ? 'Beat Queue' : '1CE Tracker'}</strong>
       <div className="timer-window-actions">
+        <button type="button" aria-label={queueMode ? 'Show tracker timer' : 'Show beat queue'} title={queueMode ? 'Tracker timer' : 'Beat queue'} onClick={() => void toggleQueueMode()}>{queueMode ? <Clock3 size={13} /> : <ListMusic size={13} />}</button>
         <button type="button" aria-label={pinned ? 'Unpin timer' : 'Pin timer'} aria-pressed={pinned} title={pinned ? 'Unpin' : 'Keep on top'} onClick={() => void togglePin()}>{pinned ? <Pin size={13} /> : <PinOff size={13} />}</button>
         <button type="button" aria-label="Close timer" onClick={() => void call('production_timer_hide')}><X size={13} /></button>
       </div>
     </header>
+    {queueMode ? <aside ref={queuePanelRef} className={`beat-queue-panel timer-beat-queue${draggingFolders ? ' is-dragging' : ''}`} aria-labelledby="timer-beat-queue-heading">
+      <div className="queue-heading">
+        <div className="queue-heading-title"><span className="panel-overline">YOUR PROJECTS</span><h2 id="timer-beat-queue-heading">Beat queue <span className="count-pill">{folders.length}</span></h2></div>
+        <button type="button" className="quiet-button timer-queue-add" disabled={queueBusy} onClick={() => void chooseFolders()}><FolderPlus size={13} /> Add</button>
+      </div>
+      <div className="queue-list">
+        {folders.length === 0 ? <div className="queue-empty"><div className="empty-art"><FolderPlus size={22} /></div><strong>No beats added</strong><span>Drop folders with FL Studio projects here.</span></div> : folders.map(beat => <div className="queue-row" key={beat.folder}>
+          <div className="queue-file-symbol"><ListMusic size={14} strokeWidth={1.6} /></div>
+          <div className="queue-item-content"><div className="queue-item-top"><strong title={beat.namePreview || beat.folderName}>{beat.namePreview || beat.folderName}</strong><span className={`queue-status-dot ${beat.state}`} title={beat.state} /></div>
+            <span className="queue-meta" title={beat.projectFile || beat.detail}>{beat.bpm != null ? `${beat.bpm} BPM` : 'BPM pending'}<span className="queue-meta-separator">·</span>{beat.missingKey === false ? 'Key in title' : 'Key to review'}</span>
+            {beat.needsTempoReview && <span className="queue-review-note">Review tempo mismatch</span>}
+          </div>
+          <button type="button" className="remove-button" aria-label={`Remove ${beat.folderName}`} title="Remove from queue" onClick={() => setQueue(folders.filter(item => item.folder !== beat.folder))}><X size={14} /></button>
+        </div>)}
+      </div>
+      <div className="queue-footer"><p>{queueBusy ? 'Scanning folders…' : 'Drop project folders here.'}</p></div>
+      {(queueError || windowError) && <p className="timer-error" role="alert">{queueError || windowError}</p>}
+    </aside> : <>
     <div className="timer-kind" role="group" aria-label="Production type">
       {(['beat', 'loop'] as Kind[]).map(value => <button type="button" key={value} className={(active?.kind || kind) === value ? 'selected' : ''} disabled={!!active} onClick={() => setKind(value)}>{value === 'beat' ? 'Beat' : 'Loop'}</button>)}
     </div>
@@ -94,6 +179,7 @@ export function ProductionTimerPopover() {
     </div>
     {(error || windowError) && <p className="timer-error" role="alert">{error || windowError}</p>}
     <button className="timer-records-link" type="button" onClick={() => void call('production_timer_open_history')}>View history<ChevronRight size={11} /></button>
+    </>}
   </main>;
 }
 
