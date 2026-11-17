@@ -229,19 +229,20 @@ fn analyze_mp3(
             let _ = std::fs::remove_file(&self.0);
         }
     }
-    let temp = Temp(std::env::temp_dir().join(format!(
+    let temp_path = std::env::temp_dir().join(format!(
             "onece-key-{}-{}.wav",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|e| e.to_string())?
                 .as_nanos()
-        )));
+        ));
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&temp.0)
+        .open(&temp_path)
         .map_err(|e| e.to_string())?;
+    let temp = Temp(temp_path);
     let mut output = std::io::BufWriter::new(file);
     output.write_all(&[0u8; 44]).map_err(|e| e.to_string())?;
     let mut rate = 0u32;

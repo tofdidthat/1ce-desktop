@@ -33,7 +33,7 @@ export const analyzableBeat = (beat: BeatFolder) => isAudioBeat(beat) && beat.st
 export function mergeQueuePaths(current: string[], added: string[]): string[] {
   const seen = new Set<string>();
   return [...current, ...added].filter(path => {
-    const key = path.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
+    const key = path.replace(/\\/g, '/').replace(/^\/\/\?\/UNC\//i, '//').replace(/^\/\/\?\//, '').replace(/\/$/, '').toLowerCase();
     if (seen.has(key)) return false;
     seen.add(key);
     return true;

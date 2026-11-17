@@ -15,7 +15,7 @@ test('mixed queue routes only FLPs to export and only ready audio to Find Key', 
 });
 
 test('paths deduplicate Windows spelling while keeping different files in one folder', () => {
-  assert.deepEqual(mergeQueuePaths(['C:\\Beats\\Song.WAV'], ['c:/beats/song.wav', 'C:/beats/song.mp3', 'C:/beats/other.wav']),
+  assert.deepEqual(mergeQueuePaths(['C:\\Beats\\Song.WAV'], ['\\\\?\\C:\\beats\\song.wav', 'c:/beats/song.wav', 'C:/beats/song.mp3', 'C:/beats/other.wav']),
     ['C:\\Beats\\Song.WAV', 'C:/beats/song.mp3', 'C:/beats/other.wav']);
 });
 

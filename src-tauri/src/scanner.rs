@@ -63,7 +63,7 @@ pub(crate) fn inspect_folder(path: &Path, template: &str) -> BeatFolder {
                 item.folder = canonical.to_string_lossy().into_owned();
                 item.audio_file = path.file_name().map(|s| s.to_string_lossy().into_owned());
                 item.state = "ready";
-                item.detail = "Audio file ? read-only naming preview".into();
+                item.detail = "Audio file · read-only naming preview".into();
                 match naming::preview_audio_title(&item.folder_name, None, template) {
                     Ok(preview) => {
                         item.bpm = preview.bpm;
