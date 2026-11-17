@@ -95,3 +95,21 @@ html.task-strip-view #root {
 @media (prefers-reduced-motion: reduce) {
   .task-dock-panel, .task-dock-completion { animation: none; }
 }
+.task-dock:not(.is-expanded) .task-dock-grab {
+  width: 32px;
+  height: 5px;
+  transition: width 180ms ease-out, height 180ms ease-out;
+}
+.task-dock:not(.is-expanded):is(.is-preview, :focus-within) .task-dock-grab {
+  width: 52px;
+  height: 12px;
+}
+.task-dock-label { position: absolute; font-size: 8px; opacity: 0; pointer-events: none; }
+.task-dock:not(.is-expanded):is(.is-preview, :focus-within) .task-dock-label {
+  opacity: 1;
+  transition: opacity 70ms ease-out 140ms;
+}
+.task-dock:not(.is-expanded):is(.is-preview, :focus-within) .task-dock-handle-grip { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .task-dock .task-dock-grab, .task-dock .task-dock-label { transition: none !important; }
+}

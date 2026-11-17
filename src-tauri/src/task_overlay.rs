@@ -131,10 +131,11 @@ pub fn show_collapsed(app: &AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn task_overlay_set_expanded(app: AppHandle, expanded: bool, height: Option<f64>) -> Result<(), String> {
+pub fn task_overlay_set_expanded(app: AppHandle, expanded: bool, height: Option<f64>, height_only: Option<bool>) -> Result<(), String> {
     {
         let state = app.state::<TaskOverlayState>();
         let mut placement = state.placement.lock().map_err(|error| error.to_string())?;
+        if height_only == Some(true) && !placement.expanded { return Ok(()); }
         placement.expanded = expanded;
         if let Some(height) = height.filter(|value| value.is_finite()) {
             placement.height = height.clamp(MIN_EXPANDED_HEIGHT, MAX_EXPANDED_HEIGHT);

@@ -27,47 +27,48 @@ export function TaskStrip() {
   const [error, setError] = useState('');
   const panelRef = useRef<HTMLElement>(null);
   const expandedRef = useRef(false);
-  const hoveredRef = useRef(false);
+  const suppressHover = useRef(false);
+  const [preview, setPreview] = useState(false);
+  const generation = useRef(0);
   const dragRef = useRef<DragState | null>(null);
   const dayRef = useRef(day);
-  const noticeUntil = useRef(0);
   const heightRef = useRef(320);
   const resizeChain = useRef<Promise<unknown>>(Promise.resolve());
-  const collapseTimer = useRef<number | undefined>(undefined);
   const noticeTimer = useRef<number | undefined>(undefined);
-  const hoverTimer = useRef<number | undefined>(undefined);
   const seenRef = useRef<Set<string> | null>(null);
   if (seenRef.current === null) seenRef.current = readSeen();
 
-  const resize = useCallback((next: boolean) => {
-    expandedRef.current = next;
-    setExpanded(next);
+  const queueSize = useCallback((open: boolean, heightOnly = false) => {
+    const revision = heightOnly ? generation.current : ++generation.current;
     if (!native) return;
-    resizeChain.current = resizeChain.current.catch(() => {}).then(() =>
-      invoke('task_overlay_set_expanded', { expanded: next, height: heightRef.current })
-    ).catch(cause => setError(String(cause)));
+    resizeChain.current = resizeChain.current.then(async () => {
+      if (revision === generation.current) await invoke('task_overlay_set_expanded', {
+        expanded: open, height: heightRef.current, heightOnly,
+      });
+    }).catch(cause => setError(String(cause)));
   }, []);
 
-  const collapseWhenClear = useCallback(() => {
-    hoveredRef.current = false;
-    if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
-    if (collapseTimer.current) window.clearTimeout(collapseTimer.current);
-    collapseTimer.current = window.setTimeout(() => {
-      if (!hoveredRef.current && !dragRef.current && Date.now() >= noticeUntil.current
-        && document.activeElement?.tagName !== 'INPUT') resize(false);
-    }, 250);
-  }, [resize]);
+  const resize = useCallback((open: boolean, fromNative = false) => {
+    if (expandedRef.current === open && !fromNative) return;
+    expandedRef.current = open;
+    setExpanded(open);
+    setPreview(false);
+    if (!open) {
+      suppressHover.current = !!document.querySelector('.task-dock:hover');
+      window.clearTimeout(noticeTimer.current);
+      setNotice('');
+      (document.activeElement as HTMLElement | null)?.blur();
+    }
+    if (fromNative) ++generation.current;
+    else queueSize(open);
+  }, [queueSize]);
 
   const showNotice = useCallback((title: string) => {
+    if (!expandedRef.current) return;
     setNotice(title);
-    noticeUntil.current = Date.now() + 4500;
-    resize(true);
-    if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
-    noticeTimer.current = window.setTimeout(() => {
-      setNotice('');
-      if (!hoveredRef.current && !dragRef.current && document.activeElement?.tagName !== 'INPUT') resize(false);
-    }, 4500);
-  }, [resize]);
+    window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => setNotice(''), 4500);
+  }, []);
 
   const commitDay = (next: TaskDay) => {
     try {
@@ -94,7 +95,6 @@ export function TaskStrip() {
     if (event.button !== 0 || dragRef.current) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
-    if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
     const chain = native ? invoke('task_overlay_drag', { phase: 'start', deltaX: 0 }) : Promise.resolve();
     dragRef.current = { pointerId: event.pointerId, moved: false, startX: event.screenX, delta: 0, chain: chain.catch(cause => setError(String(cause))) };
   };
@@ -103,9 +103,8 @@ export function TaskStrip() {
     if (!drag || drag.pointerId !== pointerId) return;
     dragRef.current = null;
     const end = native ? drag.chain.then(() => invoke('task_overlay_drag', { phase: 'end', deltaX: drag.delta })) : Promise.resolve();
-    void end.catch(cause => setError(String(cause))).finally(() => {
-      if (!drag.moved && !cancelled) resize(true);
-    });
+    void end.catch(cause => setError(String(cause)));
+    if (!drag.moved && !cancelled) resize(true);
   }, [resize]);
   const moveDrag = (event: PointerEvent<HTMLElement>) => {
     const drag = dragRef.current;
@@ -127,10 +126,6 @@ export function TaskStrip() {
     const onBlur = () => {
       const drag = dragRef.current;
       if (drag) finishDrag(drag.pointerId, true);
-      hoveredRef.current = false;
-      if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
-      if (collapseTimer.current) window.clearTimeout(collapseTimer.current);
-      resize(false);
     };
     window.addEventListener('blur', onBlur);
     return () => window.removeEventListener('blur', onBlur);
@@ -167,17 +162,13 @@ export function TaskStrip() {
     const timer = window.setInterval(() => void poll(), 1000);
     let stop: (() => void) | undefined;
     if (native) void listen('task-overlay-collapsed', () => {
-      hoveredRef.current = false;
-      if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
-      if (collapseTimer.current) window.clearTimeout(collapseTimer.current);
-      (document.activeElement as HTMLElement | null)?.blur();
-      expandedRef.current = false; setExpanded(false);
+      resize(false, true);
     }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; });
     return () => {
       disposed = true; window.clearInterval(timer); stop?.();
-      for (const timerId of [collapseTimer.current, noticeTimer.current, hoverTimer.current]) if (timerId) window.clearTimeout(timerId);
+      window.clearTimeout(noticeTimer.current);
     };
-  }, [showNotice]);
+  }, [showNotice, resize]);
 
   useEffect(() => {
     if (!expanded || !panelRef.current) return;
@@ -185,28 +176,25 @@ export function TaskStrip() {
       const height = Math.min(390, Math.ceil(panelRef.current?.scrollHeight || 320) + 2);
       if (height === heightRef.current) return;
       heightRef.current = height;
-      resize(true);
+      if (expandedRef.current) queueSize(true, true);
     };
     const observer = new ResizeObserver(updateHeight);
     observer.observe(panelRef.current);
     updateHeight();
     return () => observer.disconnect();
-  }, [expanded, resize]);
+  }, [expanded, queueSize]);
 
   const tasks = [...DAILY_TASKS, ...day.custom];
   const done = tasks.filter(task => day.completed.includes(task.id)).length;
-  return <main className={'task-dock' + (expanded ? ' is-expanded' : '')}
-    onPointerEnter={() => {
-      hoveredRef.current = true;
-      if (collapseTimer.current) window.clearTimeout(collapseTimer.current);
-      hoverTimer.current = window.setTimeout(() => { if (!dragRef.current) resize(true); }, 100);
-    }} onPointerLeave={() => { hoveredRef.current = false; if (hoverTimer.current) window.clearTimeout(hoverTimer.current); }}
+  return <main className={'task-dock' + (expanded ? ' is-expanded' : preview ? ' is-preview' : '')}
+    onPointerEnter={() => { if (!suppressHover.current && !expandedRef.current) setPreview(true); }}
+    onPointerLeave={() => { suppressHover.current = false; setPreview(false); }}
     onKeyDown={event => { if (event.key === 'Escape') { (document.activeElement as HTMLElement)?.blur(); resize(false); } }}>
     <div className="task-dock-grab" role="button" tabIndex={0}
-      aria-label="Drag Tasks left or right" title="Drag left or right"
+      aria-expanded={expanded} aria-label="Today Tasks, drag left or right" title="Drag left or right"
       onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag}
       onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); resize(!expandedRef.current); } }}>
-      <span className="task-dock-handle-grip" />
+      <span className="task-dock-handle-grip" /><span className="task-dock-label" aria-hidden="true">Today Tasks</span>
     </div>
     {expanded && <section ref={panelRef} className="task-dock-panel" aria-label="Today's tasks">
       <header className="task-dock-heading" onPointerDown={event => { if (!(event.target as HTMLElement).closest('button, input')) startDrag(event); }} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag}>
@@ -224,7 +212,7 @@ export function TaskStrip() {
       </div>
       <form className="task-dock-add" onSubmit={event => { event.preventDefault(); addTask(); }}>
         <input aria-label="Add a custom task for today" placeholder="Add a custom task for today" value={draft} maxLength={160}
-          disabled={day.custom.length >= 50} onChange={event => setDraft(event.target.value)} onBlur={() => { if (!hoveredRef.current) collapseWhenClear(); }} />
+          disabled={day.custom.length >= 50} onChange={event => setDraft(event.target.value)} />
         <button type="submit" aria-label="Add task" disabled={!draft.trim() || day.custom.length >= 50}><Plus size={14} /></button>
       </form>
       {notice && <div className="task-dock-completion" role="status"><Check size={12} /><span><small>Task completed</small><strong title={notice}>{notice}</strong></span></div>}
