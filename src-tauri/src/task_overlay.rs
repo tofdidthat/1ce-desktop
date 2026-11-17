@@ -8,7 +8,7 @@ use tauri::{
 const TASK_OVERLAY: &str = "task-overlay";
 const COLLAPSED_WIDTH: f64 = 52.0;
 const COLLAPSED_HEIGHT: f64 = 12.0;
-const EXPANDED_WIDTH: f64 = 280.0;
+const EXPANDED_WIDTH: f64 = 210.0;
 const MIN_EXPANDED_HEIGHT: f64 = 90.0;
 const MAX_EXPANDED_HEIGHT: f64 = 390.0;
 
@@ -63,7 +63,10 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
             let _ = show_collapsed(target.app_handle());
         }
     });
-    place_and_show(app)
+    place_and_show(app)?;
+    #[cfg(windows)]
+    outside_click::start(app.clone())?;
+    Ok(())
 }
 
 fn task_overlay_window(app: &AppHandle) -> Result<WebviewWindow, String> {
@@ -103,7 +106,11 @@ fn place_and_show(app: &AppHandle) -> Result<(), String> {
         monitor_y: monitor.position().y,
         fraction: (center - work.position.x as f64) / work.size.width.max(1) as f64,
     });
-    window.set_size(LogicalSize::new(width, height)).map_err(|error| error.to_string())?;
+    let target_height_px = (height * scale).round() as u32;
+    let size = window.inner_size().map_err(|error| error.to_string())?;
+    if size.width != width_px as u32 || size.height != target_height_px {
+        window.set_size(LogicalSize::new(width, height)).map_err(|error| error.to_string())?;
+    }
     window.set_position(PhysicalPosition::new((center - width_px as f64 / 2.0).round() as i32, work.position.y))
         .map_err(|error| error.to_string())?;
     // Hover and notifications never explicitly request focus. Typing can focus by user click.
@@ -116,6 +123,8 @@ pub fn show_collapsed(app: &AppHandle) -> Result<(), String> {
         let mut placement = state.placement.lock().map_err(|error| error.to_string())?;
         placement.expanded = false;
     }
+    #[cfg(windows)]
+    outside_click::set_expanded(false);
     use tauri::Emitter;
     task_overlay_window(app)?.emit("task-overlay-collapsed", ()).map_err(|error| error.to_string())?;
     place_and_show(app)
@@ -131,12 +140,15 @@ pub fn task_overlay_set_expanded(app: AppHandle, expanded: bool, height: Option<
             placement.height = height.clamp(MIN_EXPANDED_HEIGHT, MAX_EXPANDED_HEIGHT);
         }
     }
-    place_and_show(&app)
+    let result = place_and_show(&app);
+    #[cfg(windows)]
+    if result.is_ok() { outside_click::set_expanded(expanded); }
+    result
 }
 
 #[tauri::command]
-pub fn task_overlay_drag(app: AppHandle, phase: String) -> Result<(), String> {
-    let cursor = app.cursor_position().map_err(|error| error.to_string())?;
+pub fn task_overlay_drag(app: AppHandle, phase: String, delta_x: f64) -> Result<(), String> {
+    if !delta_x.is_finite() { return Err("Invalid drag distance".into()); }
     let state = app.state::<TaskOverlayState>();
     {
         let mut placement = state.placement.lock().map_err(|error| error.to_string())?;
@@ -146,10 +158,10 @@ pub fn task_overlay_drag(app: AppHandle, phase: String) -> Result<(), String> {
             .ok_or("Tasks display is unavailable")?;
         let work = monitor.work_area();
         match phase.as_str() {
-            "start" => placement.drag_origin = Some((cursor.x, anchor.fraction)),
+            "start" => placement.drag_origin = Some((0.0, anchor.fraction)),
             "move" | "end" => {
                 if let Some((start_x, start_fraction)) = placement.drag_origin {
-                    placement.anchor = Some(Anchor { fraction: (start_fraction + (cursor.x - start_x) / work.size.width.max(1) as f64).clamp(0.0, 1.0), ..anchor });
+                    placement.anchor = Some(Anchor { fraction: (start_fraction + (delta_x * monitor.scale_factor() - start_x) / work.size.width.max(1) as f64).clamp(0.0, 1.0), ..anchor });
                 }
                 if phase == "end" { placement.drag_origin = None; }
             }
@@ -167,4 +179,95 @@ pub fn task_overlay_drag(app: AppHandle, phase: String) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+// Observe mouse-down events without consuming them or recording input. The hook
+// runs its own message loop; window operations are dispatched to the UI thread.
+#[cfg(windows)]
+mod outside_click {
+    use super::*;
+    use std::sync::{mpsc, OnceLock, atomic::{AtomicBool, Ordering}};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW,
+        TranslateMessage, UnhookWindowsHookEx, MSLLHOOKSTRUCT, MSG, WH_MOUSE_LL,
+        WM_LBUTTONDOWN, WM_RBUTTONDOWN,
+    };
+    use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+
+    static EXPANDED: AtomicBool = AtomicBool::new(false);
+    pub(super) fn set_expanded(value: bool) { EXPANDED.store(value, Ordering::Release); }
+    static CLICKS: OnceLock<mpsc::Sender<(i32, i32)>> = OnceLock::new();
+
+    unsafe extern "system" fn mouse_hook(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
+        if EXPANDED.load(Ordering::Acquire) && code >= 0 && (message == WM_LBUTTONDOWN as usize || message == WM_RBUTTONDOWN as usize) {
+            let point = (*(data as *const MSLLHOOKSTRUCT)).pt;
+            if let Some(sender) = CLICKS.get() { let _ = sender.send((point.x, point.y)); }
+        }
+        CallNextHookEx(std::ptr::null_mut(), code, message, data)
+    }
+
+    fn outside(point: (i32, i32), origin: (i32, i32), size: (u32, u32)) -> bool {
+        let (x, y) = (i64::from(point.0), i64::from(point.1));
+        let (left, top) = (i64::from(origin.0), i64::from(origin.1));
+        x < left || y < top || x >= left + i64::from(size.0) || y >= top + i64::from(size.1)
+    }
+
+    fn should_dismiss(expanded: bool, dragging: bool, point: (i32, i32), origin: (i32, i32), size: (u32, u32)) -> bool {
+        expanded && !dragging && outside(point, origin, size)
+    }
+
+    pub fn start(app: AppHandle) -> Result<(), String> {
+        let (click_tx, click_rx) = mpsc::channel();
+        CLICKS.set(click_tx).map_err(|_| "Tasks click observer already started".to_string())?;
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        std::thread::spawn(move || unsafe {
+            let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), std::ptr::null_mut(), 0);
+            if hook.is_null() { let _ = ready_tx.send(false); return; }
+            let _ = ready_tx.send(true);
+            let mut message: MSG = std::mem::zeroed();
+            while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+            UnhookWindowsHookEx(hook);
+        });
+        if !ready_rx.recv().map_err(|error| error.to_string())? { return Err("Could not start Tasks click observer".into()); }
+        std::thread::spawn(move || {
+            while let Ok(point) = click_rx.recv() {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let Some(window) = handle.get_webview_window(TASK_OVERLAY) else { return; };
+                    let state = handle.state::<TaskOverlayState>();
+                    let Ok(placement) = state.placement.lock() else { return; };
+                    if !placement.expanded || placement.drag_origin.is_some() { return; }
+                    let (Ok(origin), Ok(size)) = (window.outer_position(), window.outer_size()) else { return; };
+                    let dismiss = should_dismiss(placement.expanded, placement.drag_origin.is_some(), point, (origin.x, origin.y), (size.width, size.height));
+                    drop(placement);
+                    if dismiss { let _ = show_collapsed(&handle); }
+                });
+            }
+        });
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{outside, should_dismiss};
+        #[test]
+        fn ignores_inside_collapsed_and_dragging() {
+            let rect = ((0, 0), (210, 320));
+            assert!(!should_dismiss(true, false, (20, 20), rect.0, rect.1));
+            assert!(!should_dismiss(false, false, (300, 20), rect.0, rect.1));
+            assert!(!should_dismiss(true, true, (300, 20), rect.0, rect.1));
+            assert!(should_dismiss(true, false, (300, 20), rect.0, rect.1));
+        }
+        #[test]
+        fn physical_bounds_include_inside_and_exclude_right_bottom() {
+            assert!(!outside((-1900, 10), (-1920, 0), (315, 480)));
+            assert!(!outside((-1606, 479), (-1920, 0), (315, 480)));
+            assert!(outside((-1605, 10), (-1920, 0), (315, 480)));
+            assert!(outside((-1910, 480), (-1920, 0), (315, 480)));
+            assert!(outside((-1921, 0), (-1920, 0), (315, 480)));
+        }
+    }
 }

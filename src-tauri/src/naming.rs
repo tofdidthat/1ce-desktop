@@ -64,6 +64,39 @@ fn parse_key(word: &str) -> Option<(String, Option<String>, bool)> {
     ))
 }
 
+/// A key is trusted for automatic delivery only immediately after BPM in the
+/// trailing metadata suffix, optionally followed by mode and producer.
+pub(crate) fn title_key(title: &str) -> Option<(String, Option<String>)> {
+    let parts: Vec<_> = title.split_whitespace().collect();
+    let end = if parts
+        .last()
+        .is_some_and(|s| s.starts_with('@') && s.len() > 1)
+    {
+        parts.len() - 1
+    } else {
+        parts.len()
+    };
+    if end < 3 {
+        return None;
+    }
+    let (key_index, separate_mode) = if let Some(mode) = is_mode(parts[end - 1]) {
+        if end < 4 {
+            return None;
+        }
+        (end - 2, Some(mode.to_owned()))
+    } else {
+        (end - 1, None)
+    };
+    if key_index < 2 || parse_bpm(parts[key_index - 1]).is_none() {
+        return None;
+    }
+    let (root, token_mode, _) = parse_key(parts[key_index])?;
+    if separate_mode.is_some() && token_mode.is_some() {
+        return None;
+    }
+    Some((root, token_mode.or(separate_mode)))
+}
+
 fn is_mode(word: &str) -> Option<&'static str> {
     match word.to_ascii_lowercase().as_str() {
         "major" | "maj" => Some("major"),
@@ -218,7 +251,10 @@ fn preview_internal(
     let mut key_in_title: Option<(String, Option<String>)> = None;
     let mut key_index: Option<usize> = None;
     let mut original_key_spelling: Option<String> = None;
-    for i in (1..parts.len()).rev() {
+    for i in (1..parts.len())
+        .rev()
+        .filter(|_| !confirmed || title_key(title).is_some())
+    {
         if excluded.contains(&i) {
             continue;
         }
@@ -336,6 +372,39 @@ fn preview_internal(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn automatic_title_key_requires_metadata_suffix() {
+        for (title, root, mode) in [
+            ("blesses 140 e @tofdidthat", "E", None),
+            ("beat 140 F# @producer", "F#", None),
+            ("beat 140 Ab @producer", "Ab", None),
+            ("beat 140 Em", "E", Some("minor")),
+            ("beat 140 E minor", "E", Some("minor")),
+            ("beat 140 Emaj", "E", Some("major")),
+            ("beat 140 E major", "E", Some("major")),
+        ] {
+            assert_eq!(
+                title_key(title),
+                Some((root.into(), mode.map(str::to_owned)))
+            );
+        }
+        for title in [
+            "beat ab melody 140 @producer",
+            "beat a melody",
+            "my am radio 140 @producer",
+            "beat Ab melody",
+        ] {
+            assert_eq!(title_key(title), None, "{title}");
+        }
+        let title = confirmed_title(
+            "beat ab melody 140 @producer",
+            Some(140.0),
+            "Em",
+            DEFAULT_TEMPLATE,
+        )
+        .unwrap();
+        assert!(title.proposed.contains("beat ab melody"));
+    }
     #[test]
     fn detected_scale_replaces_existing_key_in_template_position() {
         for (key, expected) in [

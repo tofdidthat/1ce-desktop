@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { listen } from '@tauri-apps/api/event';
+import { emit, listen } from '@tauri-apps/api/event';
 import { confirm, open } from '@tauri-apps/plugin-dialog';
 import { smartRenamePreview } from './smart-rename-preview';
 import { QueueTitle } from './QueueTitle';
 import { DeliveryPanel, DeliveryRecovery, type DeliveryReceipt } from './DeliveryPanel';
 import { ProductionTimerHistory, type TimerSnapshot } from './ProductionTimer';
-import { BEAT_QUEUE_EVENT, publishBeatQueue, readBeatQueue, type BeatFolder } from './beat-queue-state';
+import { BEAT_QUEUE_EVENT, QUEUE_ACTION, QUEUE_ACTION_STATE, canRunQueueAction, publishBeatQueue, readBeatQueue, type BeatFolder } from './beat-queue-state';
 import {
   ArrowDownToLine, Check, CircleAlert,
   CircleHelp, CloudUpload, FileAudio2, FolderClosed,
@@ -156,7 +156,7 @@ export default function App() {
     if (!selected.length) return;
     scanningRef.current = true; setBusy(true); setError(null);
     try {
-      await invoke('start_export', { inputs: selected.map(beat => ({ folder: beat.folder, expectedFile: beat.projectFile, title: manualNames[beat.folder] || beat.namePreview || beat.folderName })), format: audioFormat, stems: includeStems, template: nameTemplate });
+      await invoke('start_export', { inputs: selected.map(beat => ({ folder: beat.folder, expectedFile: beat.projectFile, title: manualNames[beat.folder] || beat.folderName })), format: audioFormat, stems: includeStems, template: nameTemplate });
       exportRef.current = true; setExportBusy(true);
     } catch (cause) { setError(String(cause)); }
     finally { scanningRef.current = false; setBusy(false); }
@@ -233,6 +233,23 @@ export default function App() {
       queue = updated;
     }
   }
+
+  const queueActionState = { queue: JSON.stringify(folders), rename: !busy && !exportBusy && !browserPreview && recoveries.length === 0 && folders.some(needsRename), export: !busy && !browserPreview && !!status?.exportEngineReady && recoveries.length === 0 && folders.some(beat => beat.state === 'ready' && !!beat.projectFile), exporting: exportBusy, error };
+  const queueActionRef = useRef({ queueActionState, renameQueue, startExport, cancelExport });
+  queueActionRef.current = { queueActionState, renameQueue, startExport, cancelExport };
+  useEffect(() => { if (!browserPreview) void emit(QUEUE_ACTION_STATE, queueActionState); });
+  useEffect(() => {
+    if (browserPreview) return;
+    let disposed = false; let stop: (() => void) | undefined;
+    void listen<{ action: string; queue: string }>(QUEUE_ACTION, ({ payload }) => {
+      const current = queueActionRef.current;
+      if (payload.action === 'state') void emit(QUEUE_ACTION_STATE, current.queueActionState);
+      else if (payload.action === 'rename' && canRunQueueAction('rename', current.queueActionState, payload.queue)) void current.renameQueue();
+      else if (payload.action === 'export' && canRunQueueAction('export', current.queueActionState, payload.queue)) void current.startExport();
+      else if (payload.action === 'cancel' && canRunQueueAction('cancel', current.queueActionState, payload.queue)) void current.cancelExport();
+    }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; });
+    return () => { disposed = true; stop?.(); };
+  }, []);
 
   async function recoverRename(plan: RenamePlan) {
     if (exportRef.current || scanningRef.current) return;

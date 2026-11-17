@@ -7,7 +7,7 @@ import './task-strip.css';
 
 type ExportJob = { folder: string; state: string; output: string | null; delivery?: { finalName?: string } | null };
 type ExportStatus = { jobs: ExportJob[] };
-type DragState = { pointerId: number; moved: boolean; startX: number; chain: Promise<unknown> };
+type DragState = { pointerId: number; moved: boolean; startX: number; delta: number; chain: Promise<unknown> };
 const SEEN_KEY = 'onece.tasks.seen-completions';
 const readSeen = () => {
   try {
@@ -95,26 +95,46 @@ export function TaskStrip() {
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
-    const chain = native ? invoke('task_overlay_drag', { phase: 'start' }) : Promise.resolve();
-    dragRef.current = { pointerId: event.pointerId, moved: false, startX: event.screenX, chain: chain.catch(cause => setError(String(cause))) };
+    const chain = native ? invoke('task_overlay_drag', { phase: 'start', deltaX: 0 }) : Promise.resolve();
+    dragRef.current = { pointerId: event.pointerId, moved: false, startX: event.screenX, delta: 0, chain: chain.catch(cause => setError(String(cause))) };
   };
+  const finishDrag = useCallback((pointerId: number, cancelled: boolean) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== pointerId) return;
+    dragRef.current = null;
+    const end = native ? drag.chain.then(() => invoke('task_overlay_drag', { phase: 'end', deltaX: drag.delta })) : Promise.resolve();
+    void end.catch(cause => setError(String(cause))).finally(() => {
+      if (!drag.moved && !cancelled) resize(true);
+    });
+  }, [resize]);
   const moveDrag = (event: PointerEvent<HTMLElement>) => {
     const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId || Math.abs(event.screenX - drag.startX) < 3 && !drag.moved) return;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const delta = event.screenX - drag.startX;
+    if (Math.abs(delta) < 3 && !drag.moved) return;
     drag.moved = true;
-    if (native) drag.chain = drag.chain.then(() => invoke('task_overlay_drag', { phase: 'move' })).catch(cause => setError(String(cause)));
+    drag.delta = delta;
+    if (native) drag.chain = drag.chain.then(() => invoke('task_overlay_drag', { phase: 'move', deltaX: delta })).catch(cause => setError(String(cause)));
   };
   const endDrag = (event: PointerEvent<HTMLElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
+    if (event.type === 'pointerup' && drag.moved) drag.delta = event.screenX - drag.startX;
+    finishDrag(event.pointerId, event.type !== 'pointerup');
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-    const end = native ? drag.chain.then(() => invoke('task_overlay_drag', { phase: 'end' })) : Promise.resolve();
-    void end.catch(cause => setError(String(cause))).finally(() => {
-      dragRef.current = null;
-      if (!drag.moved && event.type !== 'pointercancel') resize(true);
-      if (!hoveredRef.current) collapseWhenClear();
-    });
   };
+  useEffect(() => {
+    const onBlur = () => {
+      const drag = dragRef.current;
+      if (drag) finishDrag(drag.pointerId, true);
+      hoveredRef.current = false;
+      if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
+      if (collapseTimer.current) window.clearTimeout(collapseTimer.current);
+      resize(false);
+    };
+    window.addEventListener('blur', onBlur);
+    return () => window.removeEventListener('blur', onBlur);
+  }, [finishDrag, resize]);
 
   useEffect(() => {
     let disposed = false;
@@ -146,7 +166,13 @@ export function TaskStrip() {
     void poll();
     const timer = window.setInterval(() => void poll(), 1000);
     let stop: (() => void) | undefined;
-    if (native) void listen('task-overlay-collapsed', () => { expandedRef.current = false; setExpanded(false); }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; });
+    if (native) void listen('task-overlay-collapsed', () => {
+      hoveredRef.current = false;
+      if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
+      if (collapseTimer.current) window.clearTimeout(collapseTimer.current);
+      (document.activeElement as HTMLElement | null)?.blur();
+      expandedRef.current = false; setExpanded(false);
+    }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; });
     return () => {
       disposed = true; window.clearInterval(timer); stop?.();
       for (const timerId of [collapseTimer.current, noticeTimer.current, hoverTimer.current]) if (timerId) window.clearTimeout(timerId);
@@ -174,16 +200,16 @@ export function TaskStrip() {
       hoveredRef.current = true;
       if (collapseTimer.current) window.clearTimeout(collapseTimer.current);
       hoverTimer.current = window.setTimeout(() => { if (!dragRef.current) resize(true); }, 100);
-    }} onPointerLeave={collapseWhenClear}
+    }} onPointerLeave={() => { hoveredRef.current = false; if (hoverTimer.current) window.clearTimeout(hoverTimer.current); }}
     onKeyDown={event => { if (event.key === 'Escape') { (document.activeElement as HTMLElement)?.blur(); resize(false); } }}>
     <div className="task-dock-grab" role="button" tabIndex={0}
       aria-label="Drag Tasks left or right" title="Drag left or right"
-      onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}
+      onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag}
       onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); resize(!expandedRef.current); } }}>
       <span className="task-dock-handle-grip" />
     </div>
     {expanded && <section ref={panelRef} className="task-dock-panel" aria-label="Today's tasks">
-      <header className="task-dock-heading">
+      <header className="task-dock-heading" onPointerDown={event => { if (!(event.target as HTMLElement).closest('button, input')) startDrag(event); }} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag}>
         <div><strong>Today's tasks</strong><span>Daily rhythm · resets at midnight</span></div>
         <span className="task-dock-count" aria-label={done + ' of ' + tasks.length + ' tasks completed'}>{done}/{tasks.length}</span>
         <button className="task-dock-collapse" type="button" aria-label="Collapse Tasks" onClick={() => resize(false)}><ChevronUp size={13} /></button>
@@ -194,7 +220,6 @@ export function TaskStrip() {
           <input type="checkbox" checked={day.completed.includes(task.id)} onChange={() => toggleTask(task)} />
           <span className="task-dock-checkbox" aria-hidden="true">{day.completed.includes(task.id) && <Check size={10} />}</span>
           <span className="task-dock-task-title">{task.title}</span>
-          <i className={'task-dock-category ' + task.category} aria-hidden="true" />
         </label>)}
       </div>
       <form className="task-dock-add" onSubmit={event => { event.preventDefault(); addTask(); }}>

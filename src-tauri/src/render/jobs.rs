@@ -242,11 +242,42 @@ pub fn start_export(
                 running,
                 jobs: jobs.clone(),
             };
-            let result = run_batch_finish(
+            let title_keys: Vec<_> = inputs
+                .iter()
+                .map(|i| crate::naming::title_key(&i.title))
+                .collect();
+            let result = run_batch_with_titles(
                 &sources,
                 &jobs,
                 &cancel,
                 stems,
+                &title_keys,
+                |index, folder, (root, mode)| {
+                    update(&jobs, index, "delivering", "Delivering with key from title");
+                    let receipt = super::finalize::automatic(
+                        &config,
+                        super::finalize::Request {
+                            attempt: folder.to_path_buf(),
+                            title: inputs[index].title.clone(),
+                            template: template.clone(),
+                            key: super::finalize::ReviewedKey {
+                                root: root.clone(),
+                                mode: mode.clone().unwrap_or_default(),
+                                confirmed: true,
+                                source: "title".into(),
+                            },
+                        },
+                        &cancel,
+                    )?;
+                    if let Ok(mut list) = jobs.lock() {
+                        let job = &mut list[index];
+                        job.state = "delivered".into();
+                        job.message = "Named files delivered with key from title".into();
+                        job.upload_ready = true;
+                        job.delivery = Some(receipt);
+                    }
+                    Ok(())
+                },
                 |index, folder, analysis| {
                     let candidate = analysis
                         .candidate
@@ -268,6 +299,7 @@ pub fn start_export(
                                 root: candidate.root.clone(),
                                 mode: candidate.mode.clone(),
                                 confirmed: true,
+                                source: String::new(),
                             },
                         },
                         &cancel,
@@ -316,11 +348,33 @@ fn run_batch(
 ) -> Result<(), String> {
     run_batch_finish(sources, jobs, cancel, stems, |_, _, _| Ok(()), render)
 }
+#[cfg(test)]
 fn run_batch_finish(
     sources: &[Source],
     jobs: &Arc<Mutex<Vec<ExportJob>>>,
     cancel: &AtomicBool,
     stems: bool,
+    finish: impl Fn(usize, &Path, &crate::key::Analysis) -> Result<(), String> + Sync,
+    render: impl FnMut(usize, &Path, &dyn Fn(&str)) -> Result<PathBuf, String>,
+) -> Result<(), String> {
+    run_batch_with_titles(
+        sources,
+        jobs,
+        cancel,
+        stems,
+        &[],
+        |_, _, _| Ok(()),
+        finish,
+        render,
+    )
+}
+fn run_batch_with_titles(
+    sources: &[Source],
+    jobs: &Arc<Mutex<Vec<ExportJob>>>,
+    cancel: &AtomicBool,
+    stems: bool,
+    title_keys: &[Option<(String, Option<String>)>],
+    finish_title: impl Fn(usize, &Path, &(String, Option<String>)) -> Result<(), String> + Sync,
     finish: impl Fn(usize, &Path, &crate::key::Analysis) -> Result<(), String> + Sync,
     mut render: impl FnMut(usize, &Path, &dyn Fn(&str)) -> Result<PathBuf, String>,
 ) -> Result<(), String> {
@@ -368,10 +422,21 @@ fn run_batch_finish(
                 Ok(folder) => {
                     if let Ok(mut list) = jobs.lock() {
                         let job = &mut list[index];
-                        job.state = "key_queued".into();
+                        let has_title_key = title_keys.get(index).is_some_and(Option::is_some);
+                        job.state = if has_title_key {
+                            "preparing_delivery"
+                        } else {
+                            "key_queued"
+                        }
+                        .into();
                         job.audio_exported = true;
-                        job.key_progress = Some(0);
-                        job.message = "Audio validated · waiting for Find Key".into();
+                        job.key_progress = if has_title_key { None } else { Some(0) };
+                        job.message = if has_title_key {
+                            "Audio validated · using key from title"
+                        } else {
+                            "Audio validated · waiting for Find Key"
+                        }
+                        .into();
                         job.output = Some(folder.to_string_lossy().into_owned());
                     }
                     Some(folder)
@@ -392,6 +457,21 @@ fn run_batch_finish(
             }
         },
         |index, folder| {
+            if let Some(Some(key)) = title_keys.get(index) {
+                if let Err(error) = finish_title(index, &folder, key) {
+                    update(
+                        jobs,
+                        index,
+                        if cancel.load(Ordering::Acquire) {
+                            "cancelled"
+                        } else {
+                            "delivery_failed"
+                        },
+                        &error,
+                    );
+                }
+                return;
+            }
             update(
                 jobs,
                 index,
@@ -484,12 +564,25 @@ fn analyze_exported_master(
 ) -> Result<(crate::key::Analysis, Option<String>), String> {
     analyze_exported_master_progress(folder, stems, cancel, |_| {})
 }
+#[cfg(test)]
+static ANALYZER_TEST_VISITS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 fn analyze_exported_master_progress(
     folder: &Path,
     stems: bool,
     cancel: &AtomicBool,
     on_progress: impl Fn(u8),
 ) -> Result<(crate::key::Analysis, Option<String>), String> {
+    #[cfg(test)]
+    if folder
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name.to_string_lossy().starts_with("onece-title-bypass-"))
+    {
+        ANALYZER_TEST_VISITS
+            .lock()
+            .unwrap()
+            .push(folder.to_path_buf());
+    }
     let master = folder.join(if stems {
         "master_Master.wav"
     } else {
@@ -589,6 +682,69 @@ mod tests {
                 (path, meta.len(), meta.modified().unwrap())
             })
             .collect()
+    }
+    #[test]
+    fn title_key_skips_analyzer_while_untagged_audio_still_uses_it() {
+        let root = std::env::temp_dir().join(format!("onece-title-bypass-{}", attempt_id()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let sources = test_sources(&root, 2, b"fixture");
+        let jobs = Arc::new(Mutex::new(
+            sources
+                .iter()
+                .map(|s| row(s.0.parent().unwrap().to_string_lossy().into_owned()))
+                .collect(),
+        ));
+        let title_finishes = Mutex::new(Vec::new());
+        let titles = [
+            crate::naming::title_key("blesses 140 e @tof"),
+            crate::naming::title_key("beat ab melody 140 @tof"),
+        ];
+        run_batch_with_titles(
+            &sources,
+            &jobs,
+            &AtomicBool::new(false),
+            false,
+            &titles,
+            |index, _, key| {
+                title_finishes.lock().unwrap().push((index, key.clone()));
+                Ok(())
+            },
+            |_, _, _| panic!("invalid audio must not finish analysis"),
+            |index, _, _| {
+                let out = root.join(format!("out-{index}"));
+                fs::create_dir(&out).unwrap();
+                fs::write(out.join("master.wav"), b"invalid audio").unwrap();
+                Ok(out)
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            *title_finishes.lock().unwrap(),
+            vec![(0, ("E".into(), None))]
+        );
+        let visits = ANALYZER_TEST_VISITS.lock().unwrap();
+        assert!(
+            !visits.contains(&root.join("out-0")),
+            "title key must skip analyzer"
+        );
+        assert!(
+            visits.contains(&root.join("out-1")),
+            "untagged title must invoke analyzer"
+        );
+        let list = jobs.lock().unwrap();
+        assert!(list[0].key_analysis.is_none());
+        assert!(list[0].key_progress.is_none());
+        assert_eq!(list[0].state, "preparing_delivery");
+        assert!(!list[0].message.contains("Find Key"));
+        assert_eq!(list[1].state, "key_failed");
+        assert!(!root.join("out-0/key-analysis.json").exists());
     }
     #[test]
     fn batch_analysis_failure_is_isolated_and_completed_audio_remains_valid() {

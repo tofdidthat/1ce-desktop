@@ -7,7 +7,9 @@ use std::{
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0},
+    Foundation::{
+        CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    },
     Storage::FileSystem::{
         GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
     },
@@ -16,7 +18,9 @@ use windows_sys::Win32::{
             CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
             TH32CS_SNAPPROCESS,
         },
-        Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
+        Threading::{
+            CreateMutexW, OpenProcess, ReleaseMutex, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        },
     },
 };
 use winreg::{
@@ -55,6 +59,29 @@ fn lock() -> Result<Lock, String> {
     }
 }
 
+fn process_running(pid: u32) -> Result<bool, String> {
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if process.is_null() {
+            let error = std::io::Error::last_os_error();
+            // The enumerated process may have disappeared since the snapshot.
+            if error.raw_os_error() == Some(87) {
+                return Ok(false);
+            }
+            return Err(format!(
+                "Cannot confirm FL Studio process shutdown: {error}"
+            ));
+        }
+        let status = WaitForSingleObject(process, 0);
+        CloseHandle(process);
+        match status {
+            WAIT_OBJECT_0 => Ok(false),
+            WAIT_TIMEOUT => Ok(true),
+            _ => Err("Cannot confirm FL Studio process shutdown".into()),
+        }
+    }
+}
+
 fn no_open_fl() -> Result<(), String> {
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -82,7 +109,9 @@ fn no_open_fl() -> Result<(), String> {
                 .position(|c| *c == 0)
                 .unwrap_or(entry.szExeFile.len());
             let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase();
-            if matches!(name.as_str(), "fl.exe" | "fl64.exe" | "fl64 (scaled).exe") {
+            if matches!(name.as_str(), "fl.exe" | "fl64.exe" | "fl64 (scaled).exe")
+                && process_running(entry.th32ProcessID)?
+            {
                 return Err("Close other FL Studio windows before automatic export; their settings must not be changed".into());
             }
             if Process32NextW(snapshot, &mut entry) == 0 {
@@ -238,6 +267,18 @@ impl Drop for SettingsGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exited_process_is_not_an_open_window_even_while_handle_is_retained() {
+        use std::os::windows::process::CommandExt;
+        assert!(process_running(std::process::id()).unwrap());
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/c", "exit", "0"])
+            .creation_flags(0x08000000)
+            .spawn()
+            .unwrap();
+        child.wait().unwrap();
+        assert!(!process_running(child.id()).unwrap());
+    }
     #[test]
     #[ignore = "Explicit local FL Studio preference roundtrip; close FL Studio first"]
     fn real_preference_on_off_roundtrip() {

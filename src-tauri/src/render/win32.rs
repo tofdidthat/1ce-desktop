@@ -12,9 +12,10 @@ use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::{
         JobObjects::{
-            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-            TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            CreateJobObjectW, JobObjectBasicAccountingInformation,
+            JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+            TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
         StationsAndDesktops::{
             CloseDesktop, CreateDesktopW, DESKTOP_CREATEWINDOW, DESKTOP_READOBJECTS,
@@ -249,13 +250,49 @@ pub(super) fn run_with_mode(
             }
         };
         // Even on success, no bridge/plugin child from this attempt is left behind.
-        TerminateJobObject(job.0, 1);
-        WaitForSingleObject(process.0, 5000);
+        if TerminateJobObject(job.0, 1) == 0 {
+            return Err(error(
+                "Stop owned renderer job; preferences recovery retained",
+            ));
+        }
+        // TerminateJobObject is asynchronous. Waiting for the root alone is not
+        // enough: an FL child can still be alive when preferences are restored.
+        let stopped = wait_for_owned_job(job.0);
         drop(thread);
         drop(process);
         drop(job);
         drop(desktop);
+        stopped?;
         result
+    }
+}
+
+fn wait_for_owned_job(job: HANDLE) -> Result<(), String> {
+    let started = Instant::now();
+    loop {
+        let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe {
+            QueryInformationJobObject(
+                job,
+                JobObjectBasicAccountingInformation,
+                &mut accounting as *mut _ as _,
+                std::mem::size_of_val(&accounting) as u32,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(error("Confirm owned renderer shutdown"));
+        }
+        if accounting.ActiveProcesses == 0 {
+            return Ok(());
+        }
+        if started.elapsed() >= Duration::from_secs(5) {
+            return Err(
+                "Owned renderer shutdown is still pending; render preferences recovery retained"
+                    .into(),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
     }
 }
 
@@ -331,6 +368,13 @@ mod tests {
     }
     #[test]
     fn child_process_is_stopped_with_its_render_job() {
+        assert_owned_child_stopped(false);
+    }
+    #[test]
+    fn successful_root_exit_waits_for_owned_children_before_settings_restoration() {
+        assert_owned_child_stopped(true);
+    }
+    fn assert_owned_child_stopped(normal_exit: bool) {
         use windows_sys::Win32::System::Threading::{
             OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
         };
@@ -339,7 +383,11 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         // Fixed test script; paths are passed as arguments to the native runner.
         let script = root.join("child.ps1");
-        std::fs::write(&script, "$p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep 30' -WindowStyle Hidden -PassThru\n$p.Id | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'child.pid')\nStart-Sleep 30\n").unwrap();
+        let mut script_text = "$p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep 30' -WindowStyle Hidden -PassThru\n$p.Id | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'child.pid')\n".to_owned();
+        if !normal_exit {
+            script_text.push_str("Start-Sleep 30\n");
+        }
+        std::fs::write(&script, script_text).unwrap();
         let result = run(
             &powershell(),
             &[
@@ -350,9 +398,13 @@ mod tests {
             ],
             &root,
             &AtomicBool::new(false),
-            Duration::from_secs(3),
+            Duration::from_secs(if normal_exit { 20 } else { 3 }),
         );
-        assert!(result.unwrap_err().contains("timed out"));
+        if normal_exit {
+            assert_eq!(result.unwrap(), 0);
+        } else {
+            assert!(result.unwrap_err().contains("timed out"));
+        }
         let pid: u32 = std::fs::read_to_string(root.join("child.pid"))
             .expect("Child must actually start during the test")
             .trim()
@@ -363,18 +415,26 @@ mod tests {
             if !child.0.is_null() {
                 let mut code = 259;
                 assert_ne!(GetExitCodeProcess(child.0, &mut code), 0);
-                // TerminateJobObject is asynchronous: allow the owned child to exit.
-                let start = Instant::now();
-                while code == 259 && start.elapsed() < Duration::from_secs(5) {
-                    std::thread::sleep(Duration::from_millis(25));
-                    GetExitCodeProcess(child.0, &mut code);
-                }
+                // The runner must await every owned child, not just its root.
                 assert_ne!(
                     code, 259,
                     "Owned child remained running after job cancellation"
                 );
             }
         }
-        std::fs::remove_dir_all(root).unwrap();
+        // The OS/antivirus can briefly retain the terminated process's cwd.
+        let started = Instant::now();
+        loop {
+            match std::fs::remove_dir_all(&root) {
+                Ok(()) => break,
+                Err(e)
+                    if matches!(e.raw_os_error(), Some(5 | 32))
+                        && started.elapsed() < Duration::from_secs(3) =>
+                {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(e) => panic!("Could not clean private test directory: {e}"),
+            }
+        }
     }
 }

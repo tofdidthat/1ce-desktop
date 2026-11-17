@@ -212,6 +212,20 @@ fn output_layout(config: &ExportConfig) -> Result<OutputLayout, String> {
     })
 }
 
+// A project may already live in the Projects library. Audio must always stay
+// outside its source tree, and the library root itself is never a project.
+fn validate_source_destinations(layout: &OutputLayout, source: &Path) -> Result<(), String> {
+    for audio in [&layout.mp3, &layout.stems_and_master_wav] {
+        if audio.starts_with(source) || source.starts_with(audio) {
+            return Err("Audio output overlaps the source project".into());
+        }
+    }
+    if layout.projects.starts_with(source) {
+        return Err("Projects destination must not be inside the source project".into());
+    }
+    Ok(())
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportPlan {
@@ -245,11 +259,7 @@ pub fn preview_export_plan(
     crate::flp_metadata::read_flp_tempo(&project)
         .map_err(|e| format!("Cannot validate FLP: {e}"))?;
     let layout = output_layout(&config)?;
-    for output in [&layout.mp3, &layout.stems_and_master_wav, &layout.projects] {
-        if output.starts_with(&source) || source.starts_with(output) {
-            return Err("Every output destination must be separate from the source project folder and its ancestors".into());
-        }
-    }
+    validate_source_destinations(&layout, &source)?;
     let formats = match format.as_str() {
         "wav" => "wav",
         "mp3" | "both" => "wav,mp3",
@@ -339,13 +349,8 @@ fn render_audio_once(
     let project = regular_path(project, false)?;
     crate::flp_metadata::read_flp_tempo(&project).map_err(|e| e.to_string())?;
     let layout = output_layout(config)?;
-    let output = &layout.stems_and_master_wav;
     let source = project.parent().ok_or("Project has no parent")?;
-    for destination in [&layout.mp3, output, &layout.projects] {
-        if destination.starts_with(source) || source.starts_with(destination) {
-            return Err("Output overlaps the source project".into());
-        }
-    }
+    validate_source_destinations(&layout, source)?;
     // Keep the source read-only to other processes for the duration of the job.
     use std::os::windows::fs::OpenOptionsExt;
     let _source_lock = fs::OpenOptions::new()

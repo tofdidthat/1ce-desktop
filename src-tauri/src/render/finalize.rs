@@ -8,12 +8,17 @@ use std::{
 };
 
 const OWNER: &str = ".1ce-owner.json";
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewedKey {
     pub root: String,
     pub mode: String,
     pub confirmed: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +37,8 @@ struct Transfer {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct Target {
     kind: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    in_place: bool,
     final_path: PathBuf,
     stage: PathBuf,
     directory: bool,
@@ -115,10 +122,35 @@ fn absent(path: &Path) -> Result<(), String> {
         )),
     }
 }
+
+fn same_existing_directory(left: &Path, right: &Path) -> Result<bool, String> {
+    if !left.try_exists().map_err(err)? {
+        return Ok(false);
+    }
+    let left = regular_path(left, true)?;
+    let right = regular_path(right, true)?;
+    #[cfg(windows)]
+    return Ok(left
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&right.to_string_lossy()));
+    #[cfg(not(windows))]
+    Ok(left == right)
+}
 fn id_valid(id: &str) -> bool {
     !id.is_empty() && id.len() < 100 && id.bytes().all(|c| c.is_ascii_digit() || c == b'-')
 }
-fn key_valid(key: &ReviewedKey) -> Result<(), String> {
+fn key_valid(key: &ReviewedKey, title: &str) -> Result<(), String> {
+    if key.source == "title" {
+        let (root, mode) = crate::naming::title_key(title)
+            .ok_or("Title key is not in a trusted metadata position")?;
+        if key.confirmed && key.root == root && key.mode == mode.unwrap_or_default() {
+            return Ok(());
+        }
+        return Err("Title key or mode differs from delivery record".into());
+    }
+    if !key.source.is_empty() {
+        return Err("Invalid key source".into());
+    }
     if !key.confirmed
         || ![
             "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
@@ -203,7 +235,7 @@ fn build(
     resume: bool,
     cancel: &AtomicBool,
 ) -> Result<Plan, String> {
-    key_valid(&request.key)?;
+    key_valid(&request.key, &request.title)?;
     if !id_valid(&id) {
         return Err("Invalid delivery identifier".into());
     }
@@ -229,6 +261,7 @@ fn build(
     let project = regular_path(&record.project, false)?;
     integrity::matches(&project, &expected, cancel)?;
     let source = project.parent().ok_or("Missing source folder")?;
+    validate_source_destinations(&layout, source)?;
     let roots = [&layout.mp3, &layout.stems_and_master_wav, &layout.projects];
     let newest =
         crate::scanner::inspect_folder(source, crate::naming::DEFAULT_TEMPLATE).project_file;
@@ -236,9 +269,6 @@ fn build(
         return Err("A different/newer FLP is selected now; re-export before delivery".into());
     }
     for (i, root) in roots.iter().enumerate() {
-        if root.starts_with(source) || source.starts_with(root.as_path()) {
-            return Err("Destinations must be separate from the original project".into());
-        }
         for other in roots.iter().skip(i + 1) {
             if root.starts_with(other) || other.starts_with(root) {
                 return Err("Choose three separate, non-nested destination folders".into());
@@ -253,8 +283,10 @@ fn build(
         request.key.root,
         if request.key.mode == "minor" {
             "m"
-        } else {
+        } else if request.key.mode == "major" {
             "maj"
+        } else {
+            ""
         }
     );
     let named =
@@ -266,6 +298,8 @@ fn build(
     }
     let name = named.proposed;
     crate::rename::valid_name(&name)?;
+    let project_destination = layout.projects.join(&name);
+    let in_place = same_existing_directory(&project_destination, source)?;
     let mut artifacts = record.artifacts;
     artifacts.sort_by(|a, b| a.file.cmp(&b.file));
     if artifacts.is_empty()
@@ -293,14 +327,18 @@ fn build(
         .ok_or("Validated master WAV missing")?;
     super::wave::validate(&request.attempt.join(master))?;
     let (mut dirs, mut files) = tree(source, cancel)?;
-    omit_empty_export_stems(&mut dirs, &files);
+    if !in_place {
+        omit_empty_export_stems(&mut dirs, &files);
+    }
     if files.iter().any(|f| f.relative == Path::new(OWNER)) {
         return Err("Project uses the reserved delivery marker filename".into());
     }
     let selected = project.file_name().ok_or("Missing FLP filename")?;
     for file in &mut files {
         if file.relative == Path::new(selected) {
-            file.relative = PathBuf::from(format!("{name}.flp"));
+            if !in_place {
+                file.relative = PathBuf::from(format!("{name}.flp"));
+            }
             if file.fingerprint != expected {
                 return Err("Selected FLP changed during preparation".into());
             }
@@ -308,7 +346,12 @@ fn build(
     }
     let mut targets = vec![Target {
         kind: "projects".into(),
-        final_path: layout.projects.join(&name),
+        in_place,
+        final_path: if in_place {
+            source.to_path_buf()
+        } else {
+            project_destination
+        },
         stage: layout.projects.join(format!(".1ce-{id}-projects")),
         directory: true,
         dirs,
@@ -341,6 +384,7 @@ fn build(
         }
         targets.push(Target {
             kind: "stems".into(),
+            in_place: false,
             final_path: layout.stems_and_master_wav.join(&name),
             stage: layout.stems_and_master_wav.join(format!(".1ce-{id}-stems")),
             directory: true,
@@ -356,6 +400,7 @@ fn build(
         super::jobs::validate_mp3(&request.attempt.join("master.mp3"))?;
         targets.push(Target {
             kind: "mp3".into(),
+            in_place: false,
             final_path: layout.mp3.join(format!("{name}.mp3")),
             stage: layout.mp3.join(format!(".1ce-{id}-mp3")),
             directory: false,
@@ -388,7 +433,9 @@ fn build(
             }
         }
         if !resume {
-            absent(&target.final_path)?;
+            if !target.in_place {
+                absent(&target.final_path)?;
+            }
             absent(&target.stage)?;
         }
     }
@@ -441,6 +488,14 @@ fn finish_source_move(plan: &Plan, cancel: &AtomicBool) -> Result<(), String> {
         .find(|t| t.kind == "projects")
         .ok_or("Project destination missing")?;
     let selected = plan.project.file_name().ok_or("Missing FLP name")?;
+    if project_target.in_place {
+        atomic_new(
+            &plan.request.attempt.join("source-move-complete.json"),
+            b"complete",
+            &plan.request.attempt,
+        )?;
+        return Ok(());
+    }
     let mut expected = project_target.files.clone();
     for f in &mut expected {
         if f.relative == PathBuf::from(format!("{}.flp", plan.name)) {
@@ -512,7 +567,7 @@ fn completed_receipt(
     config: &ExportConfig,
     cancel: &AtomicBool,
 ) -> Result<Receipt, String> {
-    key_valid(&plan.request.key)?;
+    key_valid(&plan.request.key, &plan.request.title)?;
     crate::rename::valid_name(&plan.name)?;
     if !id_valid(&plan.id) {
         return Err("Invalid delivery identifier".into());
@@ -549,8 +604,19 @@ fn completed_receipt(
         } else {
             plan.name.clone()
         });
-        if target.final_path != expected || !seen.insert(target.kind.as_str()) {
+        let expected_path = if target.in_place {
+            same_existing_directory(&expected, &target.final_path)?
+        } else {
+            target.final_path == expected
+        };
+        if !expected_path || !seen.insert(target.kind.as_str()) {
             return Err("Recovery destinations changed".into());
+        }
+        if target.in_place
+            && (target.kind != "projects"
+                || plan.project.parent() != Some(target.final_path.as_path()))
+        {
+            return Err("Invalid in-place recovery target".into());
         }
         exact_record(
             &plan
@@ -583,7 +649,7 @@ fn completed_receipt(
         &plan.request.attempt.join("source-move-complete.json"),
         b"complete",
     )?;
-    receipt.source_action = "moved to verified destinations; source removed".into();
+    receipt.source_action = source_action(plan).into();
     Ok(receipt)
 }
 fn finish_delivery(
@@ -602,7 +668,7 @@ fn finish_delivery(
     } else {
         let mut receipt = execute(plan, config, cancel, progress)?;
         finish_source_move(plan, cancel)?;
-        receipt.source_action = "moved to verified destinations; source removed".into();
+        receipt.source_action = source_action(plan).into();
         receipt
     };
     // Cleanup failure must not turn a verified delivered beat into a failed export.
@@ -611,6 +677,14 @@ fn finish_delivery(
         let _=atomic_new(&plan.request.attempt.join("working-copy-cleanup-warning.json"),&serde_json::to_vec(&serde_json::json!({"message":error,"action":"Retained private copy; retry completed delivery recovery"})).map_err(err)?,&plan.request.attempt);
     }
     Ok(receipt)
+}
+
+fn source_action(plan: &Plan) -> &'static str {
+    if plan.targets.iter().any(|t| t.in_place) {
+        "already in Projects; original project preserved in place"
+    } else {
+        "moved to verified destinations; source removed"
+    }
 }
 
 fn prepare(config: &ExportConfig, request: Request, cancel: &AtomicBool) -> Result<Plan, String> {
@@ -817,6 +891,16 @@ fn execute_hook(
     // Stage and verify EVERY destination before publishing any of them.
     for target in &plan.targets {
         integrity::check(cancel)?;
+        if target.in_place {
+            verify(target, &target.final_path, &plan.id, cancel)?;
+            done += target
+                .files
+                .iter()
+                .map(|f| f.fingerprint.bytes)
+                .sum::<u64>();
+            progress(done, total);
+            continue;
+        }
         let payload = target.stage.join("payload");
         let intent = scratch.join(format!("delivery-intent-{}.json", target.kind));
         if target.final_path.exists() {
@@ -871,6 +955,12 @@ fn execute_hook(
         let intent_bytes =
             serde_json::to_vec(&serde_json::json!({"id":plan.id,"destination":target.final_path}))
                 .map_err(err)?;
+        if target.in_place {
+            atomic_new(&intent, &intent_bytes, scratch)?;
+            verify(target, &target.final_path, &plan.id, cancel)?;
+            published(index);
+            continue;
+        }
         if target.final_path.exists() {
             if payload.exists() {
                 return Err("Destination collision; nothing overwritten".into());
@@ -993,6 +1083,7 @@ mod tests {
                     root: "F#".into(),
                     mode: "minor".into(),
                     confirmed: true,
+                    source: String::new(),
                 },
             };
             let f = Self {
@@ -1037,6 +1128,131 @@ mod tests {
             );
         }
     }
+    #[test]
+    #[cfg(windows)]
+    fn title_key_does_not_collide_with_its_existing_projects_folder_case() {
+        let mut f = Fixture::new(false);
+        f.request.title = "blesses 140 e @tof".into();
+        f.request.key = ReviewedKey {
+            root: "E".into(),
+            mode: "".into(),
+            confirmed: true,
+            source: "title".into(),
+        };
+        let source = PathBuf::from(&f.config.projects_folder).join("blesses 140 e @tof");
+        fs::rename(f.root.join("original"), &source).unwrap();
+        let record_path = f.request.attempt.join("audio-validated.json");
+        let mut record: serde_json::Value = read_json(&record_path).unwrap();
+        record["project"] = serde_json::json!(source.join("old.flp"));
+        fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        let plan = f.plan();
+        assert!(plan.targets[0].in_place);
+        assert_eq!(plan.targets[0].final_path, source);
+        let receipt =
+            finish_delivery(&plan, &f.config, &AtomicBool::new(false), |_, _| {}).unwrap();
+        assert!(receipt.upload_ready);
+        assert_eq!(fs::read(source.join("old.flp")).unwrap(), flp());
+        let recovered = f.plan();
+        assert_eq!(plan, recovered);
+        finish_delivery(&recovered, &f.config, &AtomicBool::new(false), |_, _| {}).unwrap();
+        fs::remove_dir_all(&f.root).unwrap();
+    }
+
+    #[test]
+    fn title_key_explicit_mode_and_collision_remain_safe() {
+        for (title, mode, expected) in [
+            ("beat 140 E minor @tof", "minor", "Em"),
+            ("beat 140 Emaj @tof", "major", "Emaj"),
+        ] {
+            let mut f = Fixture::new(false);
+            f.request.title = title.into();
+            f.request.key = ReviewedKey {
+                root: "E".into(),
+                mode: mode.into(),
+                confirmed: true,
+                source: "title".into(),
+            };
+            let plan = f.plan();
+            assert!(plan.name.contains(expected));
+            fs::create_dir(&plan.targets[0].final_path).unwrap();
+            assert!(execute(&plan, &f.config, &AtomicBool::new(false), |_, _| {}).is_err());
+            assert!(plan.targets[0].final_path.exists());
+        }
+    }
+    #[test]
+    fn title_key_delivery_and_recovery_validate_provenance() {
+        let mut f = Fixture::new(false);
+        f.request.title = "blesses 140 e @tof".into();
+        f.request.key = ReviewedKey {
+            root: "E".into(),
+            mode: "".into(),
+            confirmed: true,
+            source: "title".into(),
+        };
+        let plan = f.plan();
+        assert!(plan.name.contains(" E "));
+        fs::write(
+            f.request.attempt.join("delivery-plan.json"),
+            serde_json::to_vec_pretty(&plan).unwrap(),
+        )
+        .unwrap();
+        let recovered = prepare(&f.config, plan.request.clone(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(plan, recovered);
+        let mut forged = plan.request.clone();
+        forged.key.mode = "minor".into();
+        assert!(prepare(&f.config, forged, &AtomicBool::new(false)).is_err());
+        let mut forged = plan.request.clone();
+        forged.title = "beat ab melody 140 @tof".into();
+        assert!(prepare(&f.config, forged, &AtomicBool::new(false)).is_err());
+        let receipt = automatic(&f.config, plan.request.clone(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(receipt.key.mode, "");
+        assert!(receipt.upload_ready);
+    }
+    #[test]
+    fn projects_already_in_library_export_and_recover_without_replacing_source() {
+        let f = Fixture::new(false);
+        let name = f.plan().name;
+        let source = PathBuf::from(&f.config.projects_folder).join(name);
+        fs::rename(f.root.join("original"), &source).unwrap();
+        let record_path = f.request.attempt.join("audio-validated.json");
+        let mut record: serde_json::Value = read_json(&record_path).unwrap();
+        record["project"] = serde_json::json!(source.join("old.flp"));
+        fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        let before = tree(&source, &AtomicBool::new(false)).unwrap();
+        let plan = f.plan();
+        assert!(plan.targets[0].in_place);
+        let receipt =
+            finish_delivery(&plan, &f.config, &AtomicBool::new(false), |_, _| {}).unwrap();
+        assert!(receipt.source_action.contains("preserved in place"));
+        assert_eq!(tree(&source, &AtomicBool::new(false)).unwrap(), before);
+        assert_eq!(fs::read(source.join("old.flp")).unwrap(), flp());
+        let recovered = f.plan();
+        assert_eq!(plan, recovered);
+        finish_delivery(&recovered, &f.config, &AtomicBool::new(false), |_, _| {}).unwrap();
+        assert_eq!(tree(&source, &AtomicBool::new(false)).unwrap(), before);
+        fs::remove_dir_all(&f.root).unwrap();
+    }
+
+    #[test]
+    fn source_in_projects_with_new_final_name_is_delivered_normally() {
+        let f = Fixture::new(false);
+        let source = PathBuf::from(&f.config.projects_folder).join("unfinished");
+        fs::rename(f.root.join("original"), &source).unwrap();
+        let record_path = f.request.attempt.join("audio-validated.json");
+        let mut record: serde_json::Value = read_json(&record_path).unwrap();
+        record["project"] = serde_json::json!(source.join("old.flp"));
+        fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        let plan = f.plan();
+        assert!(!plan.targets[0].in_place);
+        finish_delivery(&plan, &f.config, &AtomicBool::new(false), |_, _| {}).unwrap();
+        assert!(!source.exists());
+        assert!(plan.targets[0]
+            .final_path
+            .join(format!("{}.flp", plan.name))
+            .exists());
+        fs::remove_dir_all(&f.root).unwrap();
+    }
+
     #[test]
     fn completed_recovery_verifies_targets_without_requiring_source() {
         let f = Fixture::new(false);

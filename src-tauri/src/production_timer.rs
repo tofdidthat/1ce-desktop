@@ -678,7 +678,7 @@ pub fn production_timer_hide(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn production_timer_set_queue_mode(app: AppHandle, enabled: bool) -> Result<(), String> {
     let window = timer_window(&app)?;
-    let (width, height) = if enabled { (158.0, 320.0) } else { (320.0, 158.0) };
+    let (width, height) = if enabled { (190.0, 320.0) } else { (320.0, 158.0) };
     let position = window.outer_position().map_err(|e| e.to_string())?;
     let size = window.inner_size().map_err(|e| e.to_string())?;
     let anchor = PhysicalPosition::new(

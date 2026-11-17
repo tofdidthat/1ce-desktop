@@ -19,6 +19,9 @@ export type BeatFolder = {
 
 export const BEAT_QUEUE_STORAGE_KEY = 'onece.beatQueue.v1';
 export const BEAT_QUEUE_EVENT = 'beat-queue-sync';
+export const QUEUE_ACTION = 'beat-queue-action';
+export const QUEUE_ACTION_STATE = 'beat-queue-action-state';
+export type QueueActionState = { queue: string; rename: boolean; export: boolean; exporting: boolean; error: string | null };
 
 export function readBeatQueue(): BeatFolder[] {
   try {
@@ -33,4 +36,10 @@ export function readBeatQueue(): BeatFolder[] {
 export async function publishBeatQueue(folders: BeatFolder[]) {
   try { window.localStorage.setItem(BEAT_QUEUE_STORAGE_KEY, JSON.stringify(folders)); } catch { /* keep in-memory queue */ }
   try { await emit(BEAT_QUEUE_EVENT, { folders }); } catch { /* browser preview or closed peer */ }
+}
+
+export function canRunQueueAction(action: 'rename' | 'export' | 'cancel', state: QueueActionState, queue: string): boolean {
+  if (action === 'cancel') return state.exporting;
+  if (state.queue !== queue || state.exporting) return false;
+  return action === 'rename' ? state.rename : state.export;
 }

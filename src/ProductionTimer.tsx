@@ -1,12 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { emit, listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { confirm, open } from '@tauri-apps/plugin-dialog';
+import { confirm } from '@tauri-apps/plugin-dialog';
 import { ChevronLeft, ChevronRight, Clock3, FolderPlus, ListMusic, Pin, PinOff, Plus, Trash2, X } from 'lucide-react';
-import { BEAT_QUEUE_EVENT, publishBeatQueue, readBeatQueue, type BeatFolder } from './beat-queue-state';
+import { BEAT_QUEUE_EVENT, QUEUE_ACTION, QUEUE_ACTION_STATE, publishBeatQueue, readBeatQueue, type BeatFolder, type QueueActionState } from './beat-queue-state';
 import './production-timer.css';
+
+type ExportJob = { folder: string; state: string; uploadReady: boolean; delivery: unknown | null };
+type ExportStatus = { jobs: ExportJob[] };
+const processingStates = new Set(['preparing_source', 'rendering', 'validating', 'analyzing', 'preparing_delivery', 'delivering']);
 
 type Kind = 'beat' | 'loop';
 type ActiveTimer = { id: string; kind: Kind; localDate: string; startedAt: number; activeSeconds: number; running: boolean; interrupted: boolean };
@@ -67,8 +71,34 @@ export function ProductionTimerPopover() {
   const [kind, setKind] = useState<Kind>('beat');
   const [folders, setFolders] = useState<BeatFolder[]>(() => readBeatQueue());
   const [queueBusy, setQueueBusy] = useState(false);
+  const [exportJobs, setExportJobs] = useState<ExportJob[] | null>(null);
+  useEffect(() => {
+    if (!queueMode) return;
+    setExportJobs(null);
+    let disposed = false; let pending = false;
+    const refresh = async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const status = await call<ExportStatus>('export_status');
+        if (!disposed) setExportJobs(status.jobs);
+      } catch { if (!disposed) setExportJobs(null); }
+      finally { pending = false; }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 1000);
+    return () => { disposed = true; window.clearInterval(timer); };
+  }, [queueMode]);
   const [queueError, setQueueError] = useState('');
   const [draggingFolders, setDraggingFolders] = useState(false);
+  const [queueActions, setQueueActions] = useState<QueueActionState>({ queue: '', rename: false, export: false, exporting: false, error: null });
+  useEffect(() => {
+    let disposed = false; let stop: (() => void) | undefined;
+    void listen<QueueActionState>(QUEUE_ACTION_STATE, ({ payload }) => setQueueActions(payload)).then(unlisten => {
+      if (disposed) unlisten(); else { stop = unlisten; void emit(QUEUE_ACTION, { action: 'state', queue: '' }); }
+    });
+    return () => { disposed = true; stop?.(); };
+  }, []);
   const queuePanelRef = useRef<HTMLElement | null>(null);
   const sameQueue = (left: BeatFolder[], right: BeatFolder[]) => JSON.stringify(left) === JSON.stringify(right);
   const setQueue = (next: BeatFolder[]) => { setFolders(next); void publishBeatQueue(next); };
@@ -83,12 +113,6 @@ export function ProductionTimerPopover() {
       setQueue(scanned);
     } catch (cause) { setQueueError(String(cause)); }
     finally { setQueueBusy(false); }
-  };
-  const chooseFolders = async () => {
-    try {
-      const selected = await open({ title: 'Add beat folders', directory: true, multiple: true });
-      if (selected) void scanFolders(Array.isArray(selected) ? selected : [selected]);
-    } catch (cause) { setQueueError(String(cause)); }
   };
   const toggleQueueMode = async () => {
     const next = !queueMode;
@@ -134,6 +158,7 @@ export function ProductionTimerPopover() {
     return () => { disposed = true; stop?.(); setDraggingFolders(false); };
   }, [queueMode, folders, queueBusy]);
   const active = data.active;
+  const finalized = exportJobs === null ? null : folders.filter(beat => exportJobs.some(job => job.folder === beat.folder && job.uploadReady && !!job.delivery)).length;
   return <main className={`timer-popover${queueMode ? ' queue-mode' : ''}`}>
     <header className="timer-popover-head">
       <strong className="timer-drag" data-tauri-drag-region><i className="timer-live-dot" data-state={active ? active.running ? 'running' : 'paused' : 'idle'} />{queueMode ? 'Beat Queue' : '1CE Tracker'}</strong>
@@ -145,21 +170,20 @@ export function ProductionTimerPopover() {
     </header>
     {queueMode ? <aside ref={queuePanelRef} className={`beat-queue-panel timer-beat-queue${draggingFolders ? ' is-dragging' : ''}`} aria-labelledby="timer-beat-queue-heading">
       <div className="queue-heading">
-        <div className="queue-heading-title"><span className="panel-overline">YOUR PROJECTS</span><h2 id="timer-beat-queue-heading">Beat queue <span className="count-pill">{folders.length}</span></h2></div>
-        <button type="button" className="quiet-button timer-queue-add" disabled={queueBusy} onClick={() => void chooseFolders()}><FolderPlus size={13} /> Add</button>
+        <div className="queue-heading-title"><span className="panel-overline">YOUR PROJECTS</span><h2 id="timer-beat-queue-heading">Beat queue <span className="count-pill">{folders.length}</span></h2><div className="timer-queue-finalized" aria-label={finalized === null ? "Finalized count unavailable" : `${finalized} of ${folders.length} projects finalized in this batch`}>{finalized === null ? "?" : finalized} / {folders.length} finalized</div></div>
       </div>
       <div className="queue-list">
         {folders.length === 0 ? <div className="queue-empty"><div className="empty-art"><FolderPlus size={22} /></div><strong>No beats added</strong><span>Drop folders with FL Studio projects here.</span></div> : folders.map(beat => <div className="queue-row" key={beat.folder}>
           <div className="queue-file-symbol"><ListMusic size={14} strokeWidth={1.6} /></div>
-          <div className="queue-item-content"><div className="queue-item-top"><strong title={beat.namePreview || beat.folderName}>{beat.namePreview || beat.folderName}</strong><span className={`queue-status-dot ${beat.state}`} title={beat.state} /></div>
+          <div className="queue-item-content"><div className="queue-item-top"><strong title={beat.namePreview || beat.folderName}>{beat.namePreview || beat.folderName}</strong>{exportJobs?.some(job => job.folder === beat.folder && processingStates.has(job.state)) && <span className="export-spinner" role="status" aria-label="Processing" title="Processing" />}</div>
             <span className="queue-meta" title={beat.projectFile || beat.detail}>{beat.bpm != null ? `${beat.bpm} BPM` : 'BPM pending'}<span className="queue-meta-separator">·</span>{beat.missingKey === false ? 'Key in title' : 'Key to review'}</span>
             {beat.needsTempoReview && <span className="queue-review-note">Review tempo mismatch</span>}
           </div>
           <button type="button" className="remove-button" aria-label={`Remove ${beat.folderName}`} title="Remove from queue" onClick={() => setQueue(folders.filter(item => item.folder !== beat.folder))}><X size={14} /></button>
         </div>)}
       </div>
-      <div className="queue-footer"><p>{queueBusy ? 'Scanning folders…' : 'Drop project folders here.'}</p></div>
-      {(queueError || windowError) && <p className="timer-error" role="alert">{queueError || windowError}</p>}
+      <div className="queue-footer"><div className="timer-queue-actions"><button type="button" disabled={!queueActions.rename || queueBusy || queueActions.queue !== JSON.stringify(folders)} onClick={() => void emit(QUEUE_ACTION, { action: 'rename', queue: JSON.stringify(folders) })}>Rename</button><button type="button" disabled={queueBusy || (!queueActions.exporting && (!queueActions.export || queueActions.queue !== JSON.stringify(folders)))} onClick={() => void emit(QUEUE_ACTION, { action: queueActions.exporting ? 'cancel' : 'export', queue: JSON.stringify(folders) })}>{queueActions.exporting ? 'Cancel' : 'Export'}</button></div><p>{queueBusy ? 'Scanning folders…' : 'Drop project folders here.'}</p></div>
+      {(queueError || windowError || queueActions.error) && <p className="timer-error" role="alert">{queueError || windowError || queueActions.error}</p>}
     </aside> : <>
     <div className="timer-kind" role="group" aria-label="Production type">
       {(['beat', 'loop'] as Kind[]).map(value => <button type="button" key={value} className={(active?.kind || kind) === value ? 'selected' : ''} disabled={!!active} onClick={() => setKind(value)}>{value === 'beat' ? 'Beat' : 'Loop'}</button>)}
@@ -241,5 +265,3 @@ export function ProductionTimerHistory() {
     {(error || openError) && <div className="error-banner" role="alert">{error || openError}</div>}
   </div>;
 }
-
-
