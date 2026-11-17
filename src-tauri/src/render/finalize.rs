@@ -39,6 +39,8 @@ struct Target {
     kind: String,
     #[serde(default, skip_serializing_if = "is_false")]
     in_place: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    added_audio: Vec<PathBuf>,
     final_path: PathBuf,
     stage: PathBuf,
     directory: bool,
@@ -262,7 +264,7 @@ fn build(
     integrity::matches(&project, &expected, cancel)?;
     let source = project.parent().ok_or("Missing source folder")?;
     validate_source_destinations(&layout, source)?;
-    let roots = [&layout.mp3, &layout.stems_and_master_wav, &layout.projects];
+    let roots = [&layout.mp3, &layout.projects];
     let newest =
         crate::scanner::inspect_folder(source, crate::naming::DEFAULT_TEMPLATE).project_file;
     if newest.as_deref() != project.file_name().and_then(|n| n.to_str()) {
@@ -271,7 +273,7 @@ fn build(
     for (i, root) in roots.iter().enumerate() {
         for other in roots.iter().skip(i + 1) {
             if root.starts_with(other) || other.starts_with(root) {
-                return Err("Choose three separate, non-nested destination folders".into());
+                return Err("Choose separate, non-nested MP3 and Projects destinations".into());
             }
         }
     }
@@ -327,6 +329,20 @@ fn build(
         .ok_or("Validated master WAV missing")?;
     super::wave::validate(&request.attempt.join(master))?;
     let (mut dirs, mut files) = tree(source, cancel)?;
+    let legacy_audio = request.attempt.parent() == Some(layout.stems_and_master_wav.as_path());
+    if in_place && !legacy_audio && resume {
+        let journal = request.attempt.join("delivery-plan.json");
+        if journal.exists() {
+            let saved: Plan = read_json(&journal)?;
+            if let Some(audio) = saved.targets.iter().find(|t| t.kind == "project-audio") {
+                if audio.final_path.exists() {
+                    verify(audio, &audio.final_path, &id, cancel)?;
+                    dirs.retain(|d| !d.starts_with("stems"));
+                    files.retain(|f| !f.relative.starts_with("stems"));
+                }
+            }
+        }
+    }
     if !in_place {
         omit_empty_export_stems(&mut dirs, &files);
     }
@@ -347,6 +363,7 @@ fn build(
     let mut targets = vec![Target {
         kind: "projects".into(),
         in_place,
+        added_audio: vec![],
         final_path: if in_place {
             source.to_path_buf()
         } else {
@@ -382,15 +399,93 @@ fn build(
                 return Err("Separate stems missing".into());
             }
         }
-        targets.push(Target {
-            kind: "stems".into(),
-            in_place: false,
-            final_path: layout.stems_and_master_wav.join(&name),
-            stage: layout.stems_and_master_wav.join(format!(".1ce-{id}-stems")),
-            directory: true,
-            dirs: vec![],
-            files,
-        });
+        if !legacy_audio && !in_place {
+            let project_target = &mut targets[0];
+            let stems = project_target
+                .dirs
+                .iter()
+                .find(|p| p.as_os_str().eq_ignore_ascii_case("stems"))
+                .cloned()
+                .unwrap_or_else(|| PathBuf::from("stems"));
+            if !project_target.dirs.contains(&stems) {
+                project_target.added_audio.push(stems.clone());
+                project_target.dirs.push(stems.clone());
+                project_target.dirs.sort();
+            }
+            for mut file in files {
+                file.relative = stems.join(file.relative);
+                project_target.added_audio.push(file.relative.clone());
+                project_target.files.push(file);
+            }
+        } else if !legacy_audio
+            && targets[0]
+                .dirs
+                .iter()
+                .any(|d| d.as_os_str().eq_ignore_ascii_case("stems"))
+        {
+            let stems = targets[0]
+                .dirs
+                .iter()
+                .find(|d| d.as_os_str().eq_ignore_ascii_case("stems"))
+                .unwrap()
+                .clone();
+            for (index, file) in files.into_iter().enumerate() {
+                let kind = format!("project-audio-{index}");
+                let relative = stems.join(&file.relative);
+                let destination = source.join(&relative);
+                if destination.exists() {
+                    if !resume
+                        || !request
+                            .attempt
+                            .join(format!("delivery-intent-{kind}.json"))
+                            .exists()
+                    {
+                        return Err(format!("Stem already exists: {}", destination.display()));
+                    }
+                    integrity::matches(&destination, &file.fingerprint, cancel)?;
+                    targets[0].files.retain(|f| f.relative != relative);
+                }
+                targets[0].added_audio.push(relative);
+                targets.push(Target {
+                    stage: layout.projects.join(format!(".1ce-{id}-{kind}")),
+                    kind,
+                    in_place: false,
+                    added_audio: vec![],
+                    final_path: destination,
+                    directory: false,
+                    dirs: vec![],
+                    files: vec![file],
+                });
+            }
+        } else {
+            if !legacy_audio {
+                targets[0].added_audio.push(PathBuf::from("stems"));
+            }
+            targets.push(Target {
+                kind: if legacy_audio {
+                    "stems"
+                } else {
+                    "project-audio"
+                }
+                .into(),
+                in_place: false,
+                added_audio: vec![],
+                final_path: if legacy_audio {
+                    layout.stems_and_master_wav.join(&name)
+                } else {
+                    source.join("stems")
+                },
+                stage: (if legacy_audio {
+                    &layout.stems_and_master_wav
+                } else {
+                    &layout.projects
+                })
+                .join(format!(".1ce-{id}-stems")),
+                directory: true,
+                dirs: vec![],
+                files,
+            });
+        }
     }
     if record.format != "wav" {
         let mp3 = artifacts
@@ -401,6 +496,7 @@ fn build(
         targets.push(Target {
             kind: "mp3".into(),
             in_place: false,
+            added_audio: vec![],
             final_path: layout.mp3.join(format!("{name}.mp3")),
             stage: layout.mp3.join(format!(".1ce-{id}-mp3")),
             directory: false,
@@ -497,6 +593,7 @@ fn finish_source_move(plan: &Plan, cancel: &AtomicBool) -> Result<(), String> {
         return Ok(());
     }
     let mut expected = project_target.files.clone();
+    expected.retain(|f| !project_target.added_audio.contains(&f.relative));
     for f in &mut expected {
         if f.relative == PathBuf::from(format!("{}.flp", plan.name)) {
             f.relative = PathBuf::from(selected);
@@ -507,7 +604,13 @@ fn finish_source_move(plan: &Plan, cancel: &AtomicBool) -> Result<(), String> {
     let (dirs, files) = tree(source, cancel)?;
     let mut compared_dirs = dirs.clone();
     omit_empty_export_stems(&mut compared_dirs, &files);
-    if compared_dirs != project_target.dirs || files != expected {
+    let original_dirs: Vec<_> = project_target
+        .dirs
+        .iter()
+        .filter(|d| !project_target.added_audio.contains(d))
+        .cloned()
+        .collect();
+    if compared_dirs != original_dirs || files != expected {
         return Err("Source changed after delivery; original folder preserved".into());
     }
     let holding = source
@@ -577,7 +680,8 @@ fn completed_receipt(
     for target in &plan.targets {
         if target.files.is_empty()
             || target.files.len() + target.dirs.len() > 10000
-            || target.directory != (target.kind != "mp3")
+            || target.directory
+                != (target.kind != "mp3" && !target.kind.starts_with("project-audio-"))
         {
             return Err("Invalid recovery target shape".into());
         }
@@ -596,6 +700,13 @@ fn completed_receipt(
         let root = match target.kind.as_str() {
             "projects" => &layout.projects,
             "stems" => &layout.stems_and_master_wav,
+            "project-audio" => &layout.projects,
+            kind if kind
+                .strip_prefix("project-audio-")
+                .is_some_and(|n| n.parse::<usize>().is_ok()) =>
+            {
+                &layout.projects
+            }
             "mp3" => &layout.mp3,
             _ => return Err("Invalid delivery kind".into()),
         };
@@ -604,6 +715,23 @@ fn completed_receipt(
         } else {
             plan.name.clone()
         });
+        let expected = if target.kind == "project-audio" {
+            plan.project
+                .parent()
+                .ok_or("Missing project parent")?
+                .join("stems")
+        } else if target.kind.starts_with("project-audio-") {
+            if target.files.len() != 1 || target.files[0].relative.components().count() != 1 {
+                return Err("Invalid project audio filename".into());
+            }
+            plan.project
+                .parent()
+                .ok_or("Missing project parent")?
+                .join("stems")
+                .join(&target.files[0].relative)
+        } else {
+            expected
+        };
         let expected_path = if target.in_place {
             same_existing_directory(&expected, &target.final_path)?
         } else {
@@ -836,7 +964,16 @@ fn verify(target: &Target, path: &Path, id: &str, cancel: &AtomicBool) -> Result
     }
     regular_path(path, true)?;
     let _ = id;
-    let (dirs, files) = tree(path, cancel)?;
+    let (mut dirs, mut files) = tree(path, cancel)?;
+    if target.in_place {
+        dirs.retain(|d| !target.added_audio.iter().any(|added| d.starts_with(added)));
+        files.retain(|f| {
+            !target
+                .added_audio
+                .iter()
+                .any(|added| f.relative.starts_with(added))
+        });
+    }
     let actual: Vec<_> = files
         .iter()
         .map(|f| (f.relative.clone(), f.fingerprint.clone()))
@@ -1004,6 +1141,51 @@ mod tests {
             let _ = fs::remove_dir_all(&self.root);
         }
     }
+    #[test]
+    fn private_attempt_delivers_to_project_stems_with_existing_audio() {
+        for in_place in [false, true] {
+            let mut fixture = Fixture::new(true);
+            let source = fixture.root.join("original");
+            let project = if in_place {
+                let dest = Path::new(&fixture.config.projects_folder).join(fixture.plan().name);
+                fs::rename(&source, &dest).unwrap();
+                let record = fixture.request.attempt.join("audio-validated.json");
+                let mut data: serde_json::Value = read_json(&record).unwrap();
+                data["project"] = serde_json::json!(dest.join("old.flp"));
+                fs::write(record, serde_json::to_vec(&data).unwrap()).unwrap();
+                dest
+            } else {
+                source
+            };
+            fs::create_dir(project.join("stems")).unwrap();
+            fs::write(project.join("stems/existing.wav"), wav()).unwrap();
+            let temp = exports_private_root()
+                .unwrap()
+                .join(format!("1ce-attempt-{}", attempt_id()));
+            fs::rename(&fixture.request.attempt, &temp).unwrap();
+            struct Cleanup(PathBuf);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    let _ = fs::remove_dir_all(&self.0);
+                }
+            }
+            let _cleanup = Cleanup(temp.clone());
+            fixture.request.attempt = temp;
+            fixture.config.stems_folder.clear();
+            let cancel = AtomicBool::new(false);
+            let plan = fixture.plan();
+            finish_delivery(&plan, &fixture.config, &cancel, |_, _| {}).unwrap();
+            let dest = plan.targets[0].final_path.join("stems");
+            assert_eq!(fs::read(dest.join("existing.wav")).unwrap(), wav());
+            assert_eq!(fs::read(dest.join("Kick.wav")).unwrap(), wav());
+            assert_eq!(
+                fs::read(dest.join(format!("{}.wav", plan.name))).unwrap(),
+                wav()
+            );
+            finish_delivery(&plan, &fixture.config, &cancel, |_, _| {}).unwrap();
+        }
+    }
+
     fn wav() -> Vec<u8> {
         let mut b = b"RIFF".to_vec();
         b.extend(40u32.to_le_bytes());

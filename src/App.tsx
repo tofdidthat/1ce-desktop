@@ -636,7 +636,6 @@ export default function App() {
                   <strong>Destinations</strong>
                   {([
                     ['mp3Folder', 'MP3'],
-                    ['stemsFolder', 'Stems + WAV'],
                     ['projectsFolder', 'Projects'],
                   ] as const).map(([key, label]) => <div className="quick-destination" key={key}>
                     <span>{label}</span><span className="destination-path" title={exportConfig[key]}>{exportConfig[key] || 'Choose folder'}</span>

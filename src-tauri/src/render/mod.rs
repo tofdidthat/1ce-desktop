@@ -137,11 +137,7 @@ fn validate_config(config: &ExportConfig) -> Result<(), String> {
         }
         regular_path(exe, false)?;
     }
-    for folder in [
-        &config.mp3_folder,
-        &config.stems_folder,
-        &config.projects_folder,
-    ] {
+    for folder in [&config.mp3_folder, &config.projects_folder] {
         if !folder.is_empty() {
             regular_path(Path::new(folder), true)?;
         }
@@ -195,19 +191,16 @@ pub struct OutputLayout {
 }
 
 fn output_layout(config: &ExportConfig) -> Result<OutputLayout, String> {
-    if [
-        &config.mp3_folder,
-        &config.stems_folder,
-        &config.projects_folder,
-    ]
-    .iter()
-    .any(|p| p.is_empty())
+    if [&config.mp3_folder, &config.projects_folder]
+        .iter()
+        .any(|p| p.is_empty())
     {
-        return Err("Choose the MP3, Stems + WAV and Projects destinations".into());
+        return Err("Choose the MP3 and Projects destinations".into());
     }
     Ok(OutputLayout {
         mp3: regular_path(Path::new(&config.mp3_folder), true)?,
-        stems_and_master_wav: regular_path(Path::new(&config.stems_folder), true)?,
+        stems_and_master_wav: regular_path(Path::new(&config.stems_folder), true)
+            .unwrap_or_default(),
         projects: regular_path(Path::new(&config.projects_folder), true)?,
     })
 }
@@ -215,7 +208,7 @@ fn output_layout(config: &ExportConfig) -> Result<OutputLayout, String> {
 // A project may already live in the Projects library. Audio must always stay
 // outside its source tree, and the library root itself is never a project.
 fn validate_source_destinations(layout: &OutputLayout, source: &Path) -> Result<(), String> {
-    for audio in [&layout.mp3, &layout.stems_and_master_wav] {
+    for audio in [&layout.mp3] {
         if audio.starts_with(source) || source.starts_with(audio) {
             return Err("Audio output overlaps the source project".into());
         }
