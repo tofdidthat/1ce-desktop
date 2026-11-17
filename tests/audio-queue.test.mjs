@@ -1,10 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzableBeat, exportableBeat, mergeQueuePaths, readBeatQueue, canRunQueueAction } from '../src/beat-queue-state.ts';
+import { analyzableBeat, exportableBeat, mergeQueuePaths, readBeatQueue, canRunQueueAction, receiveBeatQueue, BEAT_QUEUE_SOURCE } from '../src/beat-queue-state.ts';
 import { reviewedKey } from '../src/audio-queue.ts';
 
 const project = { folder: 'C:/beats/project', folderName: 'project', projectFile: 'beat.flp', projectCount: 1, state: 'ready', detail: '' };
 const audio = { ...project, kind: 'audio', folder: 'C:/beats/song.WAV', folderName: 'song', projectFile: null, audioFile: 'song.WAV', projectCount: 0 };
+
+test('self echoes cannot restore stale pre-rename paths; peer updates are accepted', () => {
+  const renamed = [{ ...audio, folder: 'C:/beats/renamed.WAV', folderName: 'renamed', audioFile: 'renamed.WAV' }];
+  assert.equal(receiveBeatQueue(renamed, { folders: [audio], source: BEAT_QUEUE_SOURCE }), renamed);
+  assert.deepEqual(receiveBeatQueue(renamed, { folders: [project], source: 'another-window' }), [project]);
+  assert.deepEqual(receiveBeatQueue(renamed, { folders: [project] }), [project]);
+});
 
 test('mixed queue routes only FLPs to export and only ready audio to Find Key', () => {
   const queue = [project, audio, { ...audio, folder: 'C:/beats/song.mp3', audioFile: 'song.mp3' }, { ...audio, state: 'invalid' }];

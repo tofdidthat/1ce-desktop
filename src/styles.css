@@ -204,6 +204,7 @@
 .queue-actions .primary-button{padding-inline:6px;gap:4px;white-space:nowrap}
 .queue-add-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:5px}
 .queue-add-actions .quiet-button{font-size:10px;padding:5px 7px}
+.queue-heading-title h2{white-space:nowrap}
 .setup-location-field>div{min-width:0;flex:1}
 .destination-path{overflow-wrap:anywhere}
 .setting-row.destination-setting-row{min-height:60px;padding-top:10px;padding-bottom:10px;gap:12px}

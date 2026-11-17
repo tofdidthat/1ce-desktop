@@ -7,7 +7,7 @@ import { smartRenamePreview } from './smart-rename-preview';
 import { QueueTitle } from './QueueTitle';
 import { DeliveryPanel, DeliveryRecovery, type DeliveryReceipt } from './DeliveryPanel';
 import { ProductionTimerHistory, type TimerSnapshot } from './ProductionTimer';
-import { BEAT_QUEUE_EVENT, QUEUE_ACTION, QUEUE_ACTION_STATE, analyzableBeat, exportableBeat, isAudioBeat, mergeQueuePaths, canRunQueueAction, publishBeatQueue, readBeatQueue, type BeatFolder } from './beat-queue-state';
+import { BEAT_QUEUE_EVENT, QUEUE_ACTION, QUEUE_ACTION_STATE, analyzableBeat, exportableBeat, isAudioBeat, receiveBeatQueue, mergeQueuePaths, canRunQueueAction, publishBeatQueue, readBeatQueue, type BeatFolder, type BeatQueueUpdate } from './beat-queue-state';
 import { reviewedKey, type KeyAnalysis, type AudioStatus, type AudioRenameResult } from './audio-queue';
 import {
   ArrowDownToLine, Check, CircleAlert,
@@ -112,6 +112,7 @@ export default function App() {
   const exportEpoch = useRef(0);
   const renameBatchRef = useRef(false);
   const renameFailures = useRef<string[]>([]);
+  const receivedQueue = useRef<string | null>(null);
   const queuePanelRef = useRef<HTMLElement | null>(null);
   const scanningRef = useRef(false);
   function deliveryBusy(value: boolean) { scanningRef.current = value; setBusy(value); }
@@ -198,6 +199,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (receivedQueue.current === JSON.stringify(folders)) { receivedQueue.current = null; return; }
     void publishBeatQueue(folders);
   }, [folders]);
 
@@ -205,8 +207,12 @@ export default function App() {
     if (browserPreview) return;
     let disposed = false;
     let stop: (() => void) | undefined;
-    void listen<{ folders: BeatFolder[] }>(BEAT_QUEUE_EVENT, ({ payload }) => {
-      setFolders(current => JSON.stringify(current) === JSON.stringify(payload.folders) ? current : payload.folders);
+    void listen<BeatQueueUpdate>(BEAT_QUEUE_EVENT, ({ payload }) => {
+      setFolders(current => {
+        const next = receiveBeatQueue(current, payload);
+        if (next !== current) receivedQueue.current = JSON.stringify(next);
+        return next;
+      });
     }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; });
     return () => { disposed = true; stop?.(); };
   }, []);
@@ -324,7 +330,7 @@ export default function App() {
     }
   }
 
-  const queueActionState = { queue: JSON.stringify(folders), rename: !busy && !exportBusy && !audioBusy && !browserPreview && recoveries.length === 0 && folders.some(needsRename), export: !busy && !audioBusy && !browserPreview && !!status?.exportEngineReady && recoveries.length === 0 && folders.some(exportableBeat), exporting: exportBusy, findKey: !busy && !exportBusy && !audioBusy && !browserPreview && folders.some(analyzableBeat), analyzing: audioBusy, error };
+  const queueActionState = { queue: JSON.stringify(folders), busy, rename: !busy && !exportBusy && !audioBusy && !browserPreview && recoveries.length === 0 && folders.some(needsRename), export: !busy && !audioBusy && !browserPreview && !!status?.exportEngineReady && recoveries.length === 0 && folders.some(exportableBeat), exporting: exportBusy, findKey: !busy && !exportBusy && !audioBusy && !browserPreview && folders.some(analyzableBeat), analyzing: audioBusy, error };
   const queueActionRef = useRef({ queueActionState, renameQueue, startExport, cancelExport, findAudioKeys, cancelAudioAnalysis });
   queueActionRef.current = { queueActionState, renameQueue, startExport, cancelExport, findAudioKeys, cancelAudioAnalysis };
   useEffect(() => { if (!browserPreview) void emit(QUEUE_ACTION_STATE, queueActionState); });

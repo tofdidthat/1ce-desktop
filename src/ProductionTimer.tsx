@@ -5,7 +5,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { confirm } from '@tauri-apps/plugin-dialog';
 import { ChevronLeft, ChevronRight, Clock3, FolderPlus, ListMusic, Pin, PinOff, Plus, Trash2, X } from 'lucide-react';
-import { BEAT_QUEUE_EVENT, QUEUE_ACTION, QUEUE_ACTION_STATE, isAudioBeat, mergeQueuePaths, publishBeatQueue, readBeatQueue, type BeatFolder, type QueueActionState } from './beat-queue-state';
+import { BEAT_QUEUE_EVENT, QUEUE_ACTION, QUEUE_ACTION_STATE, isAudioBeat, receiveBeatQueue, mergeQueuePaths, publishBeatQueue, readBeatQueue, type BeatFolder, type QueueActionState, type BeatQueueUpdate } from './beat-queue-state';
 import type { AudioStatus, AudioJob } from './audio-queue';
 import './production-timer.css';
 
@@ -107,10 +107,9 @@ export function ProductionTimerPopover() {
     return () => { disposed = true; stop?.(); };
   }, []);
   const queuePanelRef = useRef<HTMLElement | null>(null);
-  const sameQueue = (left: BeatFolder[], right: BeatFolder[]) => JSON.stringify(left) === JSON.stringify(right);
   const setQueue = (next: BeatFolder[]) => { setFolders(next); void publishBeatQueue(next); };
   const scanFolders = async (picked: string[]) => {
-    if (queueBusyRef.current || nativeBusy.current || queueActions.analyzing || queueActions.exporting || !picked.length) return;
+    if (queueBusyRef.current || nativeBusy.current || queueActions.busy || queueActions.analyzing || queueActions.exporting || !picked.length) return;
     const paths = mergeQueuePaths(folders.map(item => item.folder), picked);
     if (paths.length > 250) { setQueueError('The queue supports up to 250 items.'); return; }
     queueBusyRef.current = true;
@@ -139,8 +138,8 @@ export function ProductionTimerPopover() {
   useEffect(() => {
     let disposed = false;
     let stop: (() => void) | undefined;
-    void listen<{ folders: BeatFolder[] }>(BEAT_QUEUE_EVENT, ({ payload }) => {
-      setFolders(current => sameQueue(current, payload.folders) ? current : payload.folders);
+    void listen<BeatQueueUpdate>(BEAT_QUEUE_EVENT, ({ payload }) => {
+      setFolders(current => receiveBeatQueue(current, payload));
     }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; });
     return () => { disposed = true; stop?.(); };
   }, []);
@@ -164,7 +163,7 @@ export function ProductionTimerPopover() {
     }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; })
       .catch(cause => { if (!disposed) setQueueError(`Drag and drop unavailable: ${String(cause)}`); });
     return () => { disposed = true; stop?.(); setDraggingFolders(false); };
-  }, [queueMode, folders, queueBusy, queueActions.analyzing, queueActions.exporting]);
+  }, [queueMode, folders, queueBusy, queueActions.busy, queueActions.analyzing, queueActions.exporting]);
   const active = data.active;
   const finalized = exportJobs === null ? null : folders.filter(beat => exportJobs.some(job => job.folder === beat.folder && job.uploadReady && !!job.delivery)).length;
   return <main className={`timer-popover${queueMode ? ' queue-mode' : ''}`}>
@@ -188,7 +187,7 @@ export function ProductionTimerPopover() {
             {audioJobs.filter(job => job.path === beat.folder).map(job => <span className="queue-meta" key={job.path}>{job.error || (job.analysis?.candidate ? `${job.analysis.candidate.root} ${job.analysis.candidate.mode} · review` : job.state === 'completed' ? 'Key inconclusive' : job.state === 'title_key' ? 'Key from title · skipped' : job.state)}</span>)}
             {beat.needsTempoReview && <span className="queue-review-note">Review tempo mismatch</span>}
           </div>
-          <button type="button" className="remove-button" disabled={queueBusy || queueActions.analyzing || queueActions.exporting || nativeBusy.current} aria-label={`Remove ${beat.folderName}`} title="Remove from queue" onClick={() => { if (!queueBusyRef.current && !nativeBusy.current && !queueActions.analyzing && !queueActions.exporting) setQueue(folders.filter(item => item.folder !== beat.folder)); }}><X size={14} /></button>
+          <button type="button" className="remove-button" disabled={queueBusy || queueActions.busy || queueActions.analyzing || queueActions.exporting || nativeBusy.current} aria-label={`Remove ${beat.folderName}`} title="Remove from queue" onClick={() => { if (!queueBusyRef.current && !nativeBusy.current && !queueActions.busy && !queueActions.analyzing && !queueActions.exporting) setQueue(folders.filter(item => item.folder !== beat.folder)); }}><X size={14} /></button>
         </div>)}
       </div>
       <div className="queue-footer"><div className="timer-queue-actions"><button type="button" disabled={!queueActions.rename || queueBusy || queueActions.queue !== JSON.stringify(folders)} onClick={() => void emit(QUEUE_ACTION, { action: 'rename', queue: JSON.stringify(folders) })}>Rename</button><button type="button" disabled={queueBusy || (!queueActions.analyzing && (!queueActions.findKey || queueActions.queue !== JSON.stringify(folders)))} onClick={() => void emit(QUEUE_ACTION, { action: queueActions.analyzing ? 'cancel' : 'findKey', queue: JSON.stringify(folders) })}>{queueActions.analyzing ? 'Cancel' : 'Find Key'}</button><button type="button" disabled={queueBusy || (!queueActions.exporting && (!queueActions.export || queueActions.queue !== JSON.stringify(folders)))} onClick={() => void emit(QUEUE_ACTION, { action: queueActions.exporting ? 'cancel' : 'export', queue: JSON.stringify(folders) })}>{queueActions.exporting ? 'Cancel' : 'Export'}</button></div><p>{queueBusy ? 'Scanning beats…' : 'Drop MP3, WAV or folders here.'}</p></div>

@@ -23,7 +23,13 @@ export const BEAT_QUEUE_STORAGE_KEY = 'onece.beatQueue.v1';
 export const BEAT_QUEUE_EVENT = 'beat-queue-sync';
 export const QUEUE_ACTION = 'beat-queue-action';
 export const QUEUE_ACTION_STATE = 'beat-queue-action-state';
-export type QueueActionState = { queue: string; rename: boolean; export: boolean; exporting: boolean; findKey?: boolean; analyzing?: boolean; error: string | null };
+export const BEAT_QUEUE_SOURCE = globalThis.crypto.randomUUID();
+export type BeatQueueUpdate = { folders: BeatFolder[]; source?: string };
+export const isOwnQueueUpdate = (update: BeatQueueUpdate) => update.source === BEAT_QUEUE_SOURCE;
+export function receiveBeatQueue(current: BeatFolder[], update: BeatQueueUpdate): BeatFolder[] {
+  return isOwnQueueUpdate(update) || JSON.stringify(current) === JSON.stringify(update.folders) ? current : update.folders;
+}
+export type QueueActionState = { queue: string; rename: boolean; export: boolean; exporting: boolean; findKey?: boolean; analyzing?: boolean; busy?: boolean; error: string | null };
 
 export const isAudioBeat = (beat: BeatFolder) => beat.kind === 'audio';
 export const exportableBeat = (beat: BeatFolder) => !isAudioBeat(beat) && beat.state === 'ready' && !!beat.projectFile;
@@ -53,11 +59,11 @@ export function readBeatQueue(): BeatFolder[] {
 
 export async function publishBeatQueue(folders: BeatFolder[]) {
   try { window.localStorage.setItem(BEAT_QUEUE_STORAGE_KEY, JSON.stringify(folders)); } catch { /* keep in-memory queue */ }
-  try { await emit(BEAT_QUEUE_EVENT, { folders }); } catch { /* browser preview or closed peer */ }
+  try { await emit(BEAT_QUEUE_EVENT, { folders, source: BEAT_QUEUE_SOURCE }); } catch { /* browser preview or closed peer */ }
 }
 
 export function canRunQueueAction(action: 'rename' | 'export' | 'findKey' | 'cancel', state: QueueActionState, queue: string): boolean {
   if (action === 'cancel') return state.exporting || !!state.analyzing;
-  if (state.queue !== queue || state.exporting || state.analyzing) return false;
+  if (state.queue !== queue || state.exporting || state.analyzing || state.busy) return false;
   return action === 'rename' ? state.rename : action === 'findKey' ? !!state.findKey : state.export;
 }
