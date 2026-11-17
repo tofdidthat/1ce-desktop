@@ -5,7 +5,8 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { confirm } from '@tauri-apps/plugin-dialog';
 import { ChevronLeft, ChevronRight, Clock3, FolderPlus, ListMusic, Pin, PinOff, Plus, Trash2, X } from 'lucide-react';
-import { BEAT_QUEUE_EVENT, QUEUE_ACTION, QUEUE_ACTION_STATE, publishBeatQueue, readBeatQueue, type BeatFolder, type QueueActionState } from './beat-queue-state';
+import { BEAT_QUEUE_EVENT, QUEUE_ACTION, QUEUE_ACTION_STATE, isAudioBeat, mergeQueuePaths, publishBeatQueue, readBeatQueue, type BeatFolder, type QueueActionState } from './beat-queue-state';
+import type { AudioStatus, AudioJob } from './audio-queue';
 import './production-timer.css';
 
 type ExportJob = { folder: string; state: string; uploadReady: boolean; delivery: unknown | null };
@@ -72,6 +73,9 @@ export function ProductionTimerPopover() {
   const [folders, setFolders] = useState<BeatFolder[]>(() => readBeatQueue());
   const [queueBusy, setQueueBusy] = useState(false);
   const [exportJobs, setExportJobs] = useState<ExportJob[] | null>(null);
+  const [audioJobs, setAudioJobs] = useState<AudioJob[]>([]);
+  const queueBusyRef = useRef(false);
+  const nativeBusy = useRef(false);
   useEffect(() => {
     if (!queueMode) return;
     setExportJobs(null);
@@ -80,8 +84,11 @@ export function ProductionTimerPopover() {
       if (pending) return;
       pending = true;
       try {
-        const status = await call<ExportStatus>('export_status');
-        if (!disposed) setExportJobs(status.jobs);
+        const [exportResult, audioResult] = await Promise.allSettled([call<ExportStatus & { running: boolean }>('export_status'), call<AudioStatus>('audio_analysis_status')]);
+        if (disposed) return;
+        setExportJobs(exportResult.status === 'fulfilled' ? exportResult.value.jobs : null);
+        if (audioResult.status === 'fulfilled') setAudioJobs(audioResult.value.jobs);
+        nativeBusy.current = (exportResult.status === 'fulfilled' && exportResult.value.running) || (audioResult.status === 'fulfilled' && audioResult.value.running);
       } catch { if (!disposed) setExportJobs(null); }
       finally { pending = false; }
     };
@@ -103,16 +110,17 @@ export function ProductionTimerPopover() {
   const sameQueue = (left: BeatFolder[], right: BeatFolder[]) => JSON.stringify(left) === JSON.stringify(right);
   const setQueue = (next: BeatFolder[]) => { setFolders(next); void publishBeatQueue(next); };
   const scanFolders = async (picked: string[]) => {
-    if (queueBusy || !picked.length) return;
-    const paths = [...new Set([...folders.map(item => item.folder), ...picked])];
-    if (paths.length > 250) { setQueueError('The queue supports up to 250 folders.'); return; }
+    if (queueBusyRef.current || nativeBusy.current || queueActions.analyzing || queueActions.exporting || !picked.length) return;
+    const paths = mergeQueuePaths(folders.map(item => item.folder), picked);
+    if (paths.length > 250) { setQueueError('The queue supports up to 250 items.'); return; }
+    queueBusyRef.current = true;
     setQueueBusy(true); setQueueError('');
     try {
       const template = window.localStorage.getItem('onece.filenameTemplate') || '{name} {bpm} {key} {producer}';
       const scanned = await call<BeatFolder[]>('scan_beat_folders', { paths, template });
       setQueue(scanned);
     } catch (cause) { setQueueError(String(cause)); }
-    finally { setQueueBusy(false); }
+    finally { queueBusyRef.current = false; setQueueBusy(false); }
   };
   const toggleQueueMode = async () => {
     const next = !queueMode;
@@ -156,7 +164,7 @@ export function ProductionTimerPopover() {
     }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; })
       .catch(cause => { if (!disposed) setQueueError(`Drag and drop unavailable: ${String(cause)}`); });
     return () => { disposed = true; stop?.(); setDraggingFolders(false); };
-  }, [queueMode, folders, queueBusy]);
+  }, [queueMode, folders, queueBusy, queueActions.analyzing, queueActions.exporting]);
   const active = data.active;
   const finalized = exportJobs === null ? null : folders.filter(beat => exportJobs.some(job => job.folder === beat.folder && job.uploadReady && !!job.delivery)).length;
   return <main className={`timer-popover${queueMode ? ' queue-mode' : ''}`}>
@@ -170,19 +178,20 @@ export function ProductionTimerPopover() {
     </header>
     {queueMode ? <aside ref={queuePanelRef} className={`beat-queue-panel timer-beat-queue${draggingFolders ? ' is-dragging' : ''}`} aria-labelledby="timer-beat-queue-heading">
       <div className="queue-heading">
-        <div className="queue-heading-title"><span className="panel-overline">YOUR PROJECTS</span><h2 id="timer-beat-queue-heading">Beat queue <span className="count-pill">{folders.length}</span></h2><div className="timer-queue-finalized" aria-label={finalized === null ? "Finalized count unavailable" : `${finalized} of ${folders.length} projects finalized in this batch`}>{finalized === null ? "?" : finalized} / {folders.length} finalized</div></div>
+        <div className="queue-heading-title"><span className="panel-overline">YOUR BEATS</span><h2 id="timer-beat-queue-heading">Beat queue <span className="count-pill">{folders.length}</span></h2><div className="timer-queue-finalized" aria-label={finalized === null ? "Finalized count unavailable" : `${finalized} of ${folders.length} beats finalized in this batch`}>{finalized === null ? "?" : finalized} / {folders.length} finalized</div></div>
       </div>
       <div className="queue-list">
-        {folders.length === 0 ? <div className="queue-empty"><div className="empty-art"><FolderPlus size={22} /></div><strong>No beats added</strong><span>Drop folders with FL Studio projects here.</span></div> : folders.map(beat => <div className="queue-row" key={beat.folder}>
+        {folders.length === 0 ? <div className="queue-empty"><div className="empty-art"><FolderPlus size={22} /></div><strong>No beats added</strong><span>Drop MP3/WAV or project folders here.</span></div> : folders.map(beat => <div className="queue-row" key={beat.folder}>
           <div className="queue-file-symbol"><ListMusic size={14} strokeWidth={1.6} /></div>
-          <div className="queue-item-content"><div className="queue-item-top"><strong title={beat.namePreview || beat.folderName}>{beat.namePreview || beat.folderName}</strong>{exportJobs?.some(job => job.folder === beat.folder && processingStates.has(job.state)) && <span className="export-spinner" role="status" aria-label="Processing" title="Processing" />}</div>
-            <span className="queue-meta" title={beat.projectFile || beat.detail}>{beat.bpm != null ? `${beat.bpm} BPM` : 'BPM pending'}<span className="queue-meta-separator">·</span>{beat.missingKey === false ? 'Key in title' : 'Key to review'}</span>
+          <div className="queue-item-content"><div className="queue-item-top"><strong title={beat.namePreview || beat.folderName}>{beat.namePreview || beat.folderName}</strong>{(exportJobs?.some(job => job.folder === beat.folder && processingStates.has(job.state)) || audioJobs.some(job => job.path === beat.folder && ['decoding', 'analyzing'].includes(job.state))) && <span className="export-spinner" role="status" aria-label="Processing" title="Processing" />}</div>
+            <span className="queue-meta" title={beat.audioFile || beat.projectFile || beat.detail}>{isAudioBeat(beat) ? `${beat.audioFile?.split('.').pop()?.toUpperCase()} · ` : ''}{beat.bpm != null ? `${beat.bpm} BPM` : 'BPM pending'}<span className="queue-meta-separator">·</span>{beat.missingKey === false ? 'Key in title' : 'Key to review'}</span>
+            {audioJobs.filter(job => job.path === beat.folder).map(job => <span className="queue-meta" key={job.path}>{job.error || (job.analysis?.candidate ? `${job.analysis.candidate.root} ${job.analysis.candidate.mode} · review` : job.state === 'completed' ? 'Key inconclusive' : job.state === 'title_key' ? 'Key from title · skipped' : job.state)}</span>)}
             {beat.needsTempoReview && <span className="queue-review-note">Review tempo mismatch</span>}
           </div>
-          <button type="button" className="remove-button" aria-label={`Remove ${beat.folderName}`} title="Remove from queue" onClick={() => setQueue(folders.filter(item => item.folder !== beat.folder))}><X size={14} /></button>
+          <button type="button" className="remove-button" disabled={queueBusy || queueActions.analyzing || queueActions.exporting || nativeBusy.current} aria-label={`Remove ${beat.folderName}`} title="Remove from queue" onClick={() => { if (!queueBusyRef.current && !nativeBusy.current && !queueActions.analyzing && !queueActions.exporting) setQueue(folders.filter(item => item.folder !== beat.folder)); }}><X size={14} /></button>
         </div>)}
       </div>
-      <div className="queue-footer"><div className="timer-queue-actions"><button type="button" disabled={!queueActions.rename || queueBusy || queueActions.queue !== JSON.stringify(folders)} onClick={() => void emit(QUEUE_ACTION, { action: 'rename', queue: JSON.stringify(folders) })}>Rename</button><button type="button" disabled={queueBusy || (!queueActions.exporting && (!queueActions.export || queueActions.queue !== JSON.stringify(folders)))} onClick={() => void emit(QUEUE_ACTION, { action: queueActions.exporting ? 'cancel' : 'export', queue: JSON.stringify(folders) })}>{queueActions.exporting ? 'Cancel' : 'Export'}</button></div><p>{queueBusy ? 'Scanning folders…' : 'Drop project folders here.'}</p></div>
+      <div className="queue-footer"><div className="timer-queue-actions"><button type="button" disabled={!queueActions.rename || queueBusy || queueActions.queue !== JSON.stringify(folders)} onClick={() => void emit(QUEUE_ACTION, { action: 'rename', queue: JSON.stringify(folders) })}>Rename</button><button type="button" disabled={queueBusy || (!queueActions.analyzing && (!queueActions.findKey || queueActions.queue !== JSON.stringify(folders)))} onClick={() => void emit(QUEUE_ACTION, { action: queueActions.analyzing ? 'cancel' : 'findKey', queue: JSON.stringify(folders) })}>{queueActions.analyzing ? 'Cancel' : 'Find Key'}</button><button type="button" disabled={queueBusy || (!queueActions.exporting && (!queueActions.export || queueActions.queue !== JSON.stringify(folders)))} onClick={() => void emit(QUEUE_ACTION, { action: queueActions.exporting ? 'cancel' : 'export', queue: JSON.stringify(folders) })}>{queueActions.exporting ? 'Cancel' : 'Export'}</button></div><p>{queueBusy ? 'Scanning beats…' : 'Drop MP3, WAV or folders here.'}</p></div>
       {(queueError || windowError || queueActions.error) && <p className="timer-error" role="alert">{queueError || windowError || queueActions.error}</p>}
     </aside> : <>
     <div className="timer-kind" role="group" aria-label="Production type">

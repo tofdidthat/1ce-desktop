@@ -7,7 +7,8 @@ import { smartRenamePreview } from './smart-rename-preview';
 import { QueueTitle } from './QueueTitle';
 import { DeliveryPanel, DeliveryRecovery, type DeliveryReceipt } from './DeliveryPanel';
 import { ProductionTimerHistory, type TimerSnapshot } from './ProductionTimer';
-import { BEAT_QUEUE_EVENT, QUEUE_ACTION, QUEUE_ACTION_STATE, canRunQueueAction, publishBeatQueue, readBeatQueue, type BeatFolder } from './beat-queue-state';
+import { BEAT_QUEUE_EVENT, QUEUE_ACTION, QUEUE_ACTION_STATE, analyzableBeat, exportableBeat, isAudioBeat, mergeQueuePaths, canRunQueueAction, publishBeatQueue, readBeatQueue, type BeatFolder } from './beat-queue-state';
+import { reviewedKey, type KeyAnalysis, type AudioStatus, type AudioRenameResult } from './audio-queue';
 import {
   ArrowDownToLine, Check, CircleAlert,
   CircleHelp, CloudUpload, FileAudio2, FolderClosed,
@@ -20,8 +21,6 @@ type ScanState = BeatFolder['state'];
 type AppStatus = { version: string; scanOnly: boolean; exportEngineReady: boolean };
 type RenamePlan = { id: string; oldFolder: string; newFolder: string; oldFile: string; newFile: string };
 type ExportConfig = { executable: string; mp3Folder: string; stemsFolder: string; projectsFolder: string; compatibilityMode: boolean };
-type KeyCandidate = { root: string; mode: string; score: number };
-type KeyAnalysis = { status: string; confidence: string; reason: string; candidate: KeyCandidate | null; alternatives: KeyCandidate[]; autoRenameAllowed: boolean; audioPath: string };
 type ExportJob = { folder: string; state: string; message: string; output: string | null; audioExported: boolean; uploadReady: boolean; keyAnalysis?: KeyAnalysis | null; keyProgress?: number | null; delivery?: DeliveryReceipt | null };
 type ExportStatus = { jobs: ExportJob[]; running: boolean };
 const defaultTemplate = '{name} {bpm} {key} {producer}';
@@ -103,23 +102,92 @@ export default function App() {
   const [exportConfig, setExportConfig] = useState<ExportConfig>({ executable: '', mp3Folder: '', stemsFolder: '', projectsFolder: '', compatibilityMode: true });
   const [exportJobs, setExportJobs] = useState<ExportJob[]>([]);
   const [exportBusy, setExportBusy] = useState(false);
+  const [audioStatus, setAudioStatus] = useState<AudioStatus>({ running: false, jobs: [] });
+  const [audioBusy, setAudioBusy] = useState(false);
+  const audioRef = useRef(false);
+  const audioEpoch = useRef(0);
   const [timerSettings, setTimerSettings] = useState<TimerSnapshot | null>(null);
   const [timerHistoryVersion, setTimerHistoryVersion] = useState(0);
   const exportRef = useRef(false);
+  const exportEpoch = useRef(0);
+  const renameBatchRef = useRef(false);
+  const renameFailures = useRef<string[]>([]);
   const queuePanelRef = useRef<HTMLElement | null>(null);
   const scanningRef = useRef(false);
   function deliveryBusy(value: boolean) { scanningRef.current = value; setBusy(value); }
 
   useEffect(() => {
     if (browserPreview) return;
+    let disposed = false, pending = false;
+    const poll = async () => {
+      if (pending || scanningRef.current) return;
+      pending = true;
+      const epoch = audioEpoch.current;
+      try {
+        const snapshot = await invoke<AudioStatus>('audio_analysis_status');
+        if (disposed || epoch !== audioEpoch.current) return;
+        setAudioStatus(snapshot); audioRef.current = snapshot.running; setAudioBusy(snapshot.running);
+      } catch (cause) {
+        if (!disposed && audioRef.current) setError(`Find Key status unavailable: ${String(cause)}`);
+      } finally { pending = false; }
+    };
+    void poll(); const timer = window.setInterval(() => void poll(), 500);
+    return () => { disposed = true; window.clearInterval(timer); };
+  }, []);
+
+  async function findAudioKeys() {
+    if (browserPreview || scanningRef.current || renameBatchRef.current || exportRef.current || audioRef.current) return;
+    const selected = folders.filter(analyzableBeat);
+    if (!selected.length) return;
+    audioEpoch.current++; scanningRef.current = true; setBusy(true); setError(null);
+    try {
+      await invoke('start_audio_analysis', { inputs: selected.map(beat => ({ path: beat.folder, title: manualNames[beat.folder] || beat.folderName })), template: nameTemplate });
+      audioRef.current = true; setAudioBusy(true);
+    } catch (cause) { setError(String(cause)); }
+    finally { scanningRef.current = false; setBusy(false); }
+  }
+
+  async function cancelAudioAnalysis() {
+    try { await invoke('cancel_audio_analysis'); }
+    catch (cause) { setError(`Could not cancel Find Key: ${String(cause)}`); }
+  }
+
+  async function useAudioKey(beat: BeatFolder, analysis: KeyAnalysis) {
+    if (audioRef.current || exportRef.current || renameBatchRef.current || scanningRef.current || beat.missingKey === false) return;
+    const key = reviewedKey(analysis);
+    if (!key) return;
+    scanningRef.current = true; setBusy(true); setError(null);
+    try {
+      const preview = await invoke<{ proposed: string }>('preview_audio_name', { title: manualNames[beat.folder] || beat.folderName, detectedKey: key, template: nameTemplate });
+      setManualNames(current => ({ ...current, [beat.folder]: preview.proposed }));
+      setRenameMessage('Key estimate added to the preview. Review the name, then use Rename to apply it.');
+    } catch (cause) { setError(String(cause)); }
+    finally { scanningRef.current = false; setBusy(false); }
+  }
+
+  async function addToQueue(directory: boolean) {
+    if (browserPreview || scanningRef.current || renameBatchRef.current || exportRef.current || audioRef.current) return;
+    scanningRef.current = true; setBusy(true); setError(null);
+    let picked: string | string[] | null = null;
+    try {
+      picked = await open({ title: directory ? 'Select beat project folders' : 'Select MP3 or WAV beats', directory, multiple: true,
+        ...(!directory ? { filters: [{ name: 'Beat audio', extensions: ['mp3', 'wav'] }] } : {}) });
+    } catch (cause) { setError(String(cause)); }
+    finally { scanningRef.current = false; setBusy(false); }
+    if (picked) await scanFolders(Array.isArray(picked) ? picked : [picked]);
+  }
+
+  useEffect(() => {
+    if (browserPreview) return;
     let disposed = false;
     let pending = false;
     const poll = async () => {
-      if (pending) return;
+      if (pending || scanningRef.current) return;
       pending = true;
+      const epoch = exportEpoch.current;
       try {
         const snapshot = await invoke<ExportStatus>('export_status');
-        if (disposed) return;
+        if (disposed || epoch !== exportEpoch.current) return;
         setExportJobs(snapshot.jobs);
         exportRef.current = snapshot.running; setExportBusy(snapshot.running);
       } catch { /* Older native binary may still be rebuilding. */ }
@@ -135,11 +203,12 @@ export default function App() {
 
   useEffect(() => {
     if (browserPreview) return;
+    let disposed = false;
     let stop: (() => void) | undefined;
     void listen<{ folders: BeatFolder[] }>(BEAT_QUEUE_EVENT, ({ payload }) => {
       setFolders(current => JSON.stringify(current) === JSON.stringify(payload.folders) ? current : payload.folders);
-    }).then(unlisten => { stop = unlisten; });
-    return () => stop?.();
+    }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; });
+    return () => { disposed = true; stop?.(); };
   }, []);
 
   useEffect(() => {
@@ -151,9 +220,10 @@ export default function App() {
   }, []);
 
   async function startExport() {
-    if (browserPreview || scanningRef.current || exportRef.current) return;
-    const selected = folders.filter(beat => beat.state === 'ready' && beat.projectFile);
+    if (browserPreview || scanningRef.current || renameBatchRef.current || exportRef.current || audioRef.current) return;
+    const selected = folders.filter(exportableBeat);
     if (!selected.length) return;
+    exportEpoch.current++;
     scanningRef.current = true; setBusy(true); setError(null);
     try {
       await invoke('start_export', { inputs: selected.map(beat => ({ folder: beat.folder, expectedFile: beat.projectFile, title: manualNames[beat.folder] || beat.folderName })), format: audioFormat, stems: includeStems, template: nameTemplate });
@@ -185,7 +255,7 @@ export default function App() {
   }, []);
 
   async function chooseExportPath(kind: Exclude<keyof ExportConfig, 'compatibilityMode'>) {
-    if (browserPreview || scanningRef.current) return;
+    if (browserPreview || scanningRef.current || audioRef.current || exportRef.current) return;
     scanningRef.current = true; setBusy(true); setError(null);
     try {
       const picked = kind === 'executable'
@@ -199,10 +269,24 @@ export default function App() {
 
   async function renameProject(beat: BeatFolder, queue: BeatFolder[]): Promise<BeatFolder[] | null> {
     const proposed = renameName(beat);
-    if (exportRef.current || scanningRef.current || browserPreview || !beat.projectFile || !proposed) return null;
+    if (exportRef.current || audioRef.current || scanningRef.current || browserPreview || !proposed || (!isAudioBeat(beat) && !beat.projectFile)) return null;
     scanningRef.current = true;
     setBusy(true); setError(null); setRenameMessage(null);
     try {
+      if (isAudioBeat(beat)) {
+        const [result] = await invoke<AudioRenameResult[]>('rename_audio_files', { inputs: [{ path: beat.folder, newName: proposed }] });
+        if (!result?.newPath || result.error) throw new Error(result?.error || 'Audio rename returned no destination');
+        const audioFile = result.newPath.split(/[\\/]/).pop()!;
+        const updated = queue.map(item => item.folder === beat.folder ? { ...item, folder: result.newPath!, folderName: proposed, audioFile } : item);
+        // Publish the new identity before rescanning, even if a later scan fails.
+        setFolders(updated);
+        setManualNames(items => { const next = { ...items }; delete next[beat.folder]; return next; });
+        setRenameMessage(`Renamed audio to ${audioFile}. Audio content and parent folder preserved.`);
+        try {
+          const scanned = await invoke<BeatFolder[]>('scan_beat_folders', { paths: updated.map(item => item.folder), template: nameTemplate });
+          setFolders(scanned); return scanned;
+        } catch (cause) { setError(`Renamed successfully; rescan failed: ${String(cause)}`); return updated; }
+      }
       const plan = await invoke<RenamePlan>('prepare_smart_rename', {
         folder: beat.folder, expectedFile: beat.projectFile, proposed, template: nameTemplate, manual: !!manualNames[beat.folder],
       });
@@ -214,29 +298,35 @@ export default function App() {
       const scanned = await invoke<BeatFolder[]>('scan_beat_folders', { paths: queue.map(item => item.folder === beat.folder ? newFolder : item.folder), template: nameTemplate });
       setFolders(scanned);
       return scanned;
-    } catch (cause) { setError(String(cause)); return null; }
-    finally { await loadRecoveries(); scanningRef.current = false; setBusy(false); }
+    } catch (cause) { renameFailures.current.push(`${beat.folderName}: ${String(cause)}`); setError(String(cause)); return null; }
+    finally { await loadRecoveries(); scanningRef.current = false; setBusy(renameBatchRef.current); }
   }
 
-  const needsRename = (beat: BeatFolder) => beat.state === 'ready' && !!beat.projectFile && !!renameName(beat) &&
-    (beat.folderName !== renameName(beat) || beat.projectFile !== `${renameName(beat)}.flp`);
+  const needsRename = (beat: BeatFolder) => beat.state === 'ready' && !!renameName(beat) &&
+    (isAudioBeat(beat) ? beat.folderName !== renameName(beat) : !!beat.projectFile && (beat.folderName !== renameName(beat) || beat.projectFile !== `${renameName(beat)}.flp`));
 
   async function renameQueue() {
-    if (exportRef.current || scanningRef.current || browserPreview || recoveries.length > 0) return;
+    if (exportRef.current || audioRef.current || scanningRef.current || renameBatchRef.current || browserPreview || recoveries.length > 0) return;
+    renameBatchRef.current = true; renameFailures.current = []; setBusy(true);
     let queue = folders;
     const selected = folders.filter(needsRename).map(beat => beat.folder);
-    for (const path of selected) {
-      const beat = queue.find(item => item.folder === path);
-      if (!beat || !needsRename(beat)) continue;
-      const updated = await renameProject(beat, queue);
-      if (!updated) break; // Failure stops the remaining queue.
-      queue = updated;
+    try {
+      for (const path of selected) {
+        const beat = queue.find(item => item.folder === path);
+        if (!beat || !needsRename(beat)) continue;
+        const updated = await renameProject(beat, queue);
+        if (!updated) { if (isAudioBeat(beat)) continue; break; }
+        queue = updated;
+      }
+    } finally {
+      renameBatchRef.current = false; setBusy(false);
+      if (renameFailures.current.length) setError(renameFailures.current.join('\n'));
     }
   }
 
-  const queueActionState = { queue: JSON.stringify(folders), rename: !busy && !exportBusy && !browserPreview && recoveries.length === 0 && folders.some(needsRename), export: !busy && !browserPreview && !!status?.exportEngineReady && recoveries.length === 0 && folders.some(beat => beat.state === 'ready' && !!beat.projectFile), exporting: exportBusy, error };
-  const queueActionRef = useRef({ queueActionState, renameQueue, startExport, cancelExport });
-  queueActionRef.current = { queueActionState, renameQueue, startExport, cancelExport };
+  const queueActionState = { queue: JSON.stringify(folders), rename: !busy && !exportBusy && !audioBusy && !browserPreview && recoveries.length === 0 && folders.some(needsRename), export: !busy && !audioBusy && !browserPreview && !!status?.exportEngineReady && recoveries.length === 0 && folders.some(exportableBeat), exporting: exportBusy, findKey: !busy && !exportBusy && !audioBusy && !browserPreview && folders.some(analyzableBeat), analyzing: audioBusy, error };
+  const queueActionRef = useRef({ queueActionState, renameQueue, startExport, cancelExport, findAudioKeys, cancelAudioAnalysis });
+  queueActionRef.current = { queueActionState, renameQueue, startExport, cancelExport, findAudioKeys, cancelAudioAnalysis };
   useEffect(() => { if (!browserPreview) void emit(QUEUE_ACTION_STATE, queueActionState); });
   useEffect(() => {
     if (browserPreview) return;
@@ -246,13 +336,14 @@ export default function App() {
       if (payload.action === 'state') void emit(QUEUE_ACTION_STATE, current.queueActionState);
       else if (payload.action === 'rename' && canRunQueueAction('rename', current.queueActionState, payload.queue)) void current.renameQueue();
       else if (payload.action === 'export' && canRunQueueAction('export', current.queueActionState, payload.queue)) void current.startExport();
-      else if (payload.action === 'cancel' && canRunQueueAction('cancel', current.queueActionState, payload.queue)) void current.cancelExport();
+      else if (payload.action === 'findKey' && canRunQueueAction('findKey', current.queueActionState, payload.queue)) void current.findAudioKeys();
+      else if (payload.action === 'cancel' && canRunQueueAction('cancel', current.queueActionState, payload.queue)) void (current.queueActionState.analyzing ? current.cancelAudioAnalysis() : current.cancelExport());
     }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; });
     return () => { disposed = true; stop?.(); };
   }, []);
 
   async function recoverRename(plan: RenamePlan) {
-    if (exportRef.current || scanningRef.current) return;
+    if (exportRef.current || audioRef.current || scanningRef.current) return;
     scanningRef.current = true; setBusy(true); setError(null);
     try {
       const yes = await confirm(`Restore the original names?\n\nFolder: ${plan.oldFolder}\nFLP: ${plan.oldFile}\n\nCurrent destination: ${plan.newFolder}\nFLP: ${plan.newFile}\n\nRecovery stops if files changed or either name would overwrite something.`, { title: 'Recover interrupted rename', kind: 'warning', okLabel: 'Restore original names', cancelLabel: 'Cancel' });
@@ -277,20 +368,20 @@ export default function App() {
   }, [audioFormat, includeStems]);
 
   async function scanFolders(picked: string[]) {
-    if (exportRef.current || scanningRef.current || picked.length === 0) return;
+    if (exportRef.current || audioRef.current || renameBatchRef.current || scanningRef.current || picked.length === 0) return;
     scanningRef.current = true;
     setError(null);
     setBusy(true);
     try {
-      const paths = [...new Set([...folders.map((item) => item.folder), ...picked])];
+      const paths = mergeQueuePaths(folders.map(item => item.folder), picked);
       if (paths.length > 250) {
-        setError('The queue supports up to 250 folders. Remove some folders before adding more.');
+        setError('The queue supports up to 250 items. Remove some beats before adding more.');
         return;
       }
       const scanned = await invoke<BeatFolder[]>('scan_beat_folders', { paths, template: nameTemplate });
       setFolders(scanned);
     } catch (cause) {
-      setError(`Couldn't scan folders. ${String(cause)}`);
+      setError(`Couldn't scan beats. ${String(cause)}`);
     } finally {
       scanningRef.current = false;
       setBusy(false);
@@ -320,7 +411,7 @@ export default function App() {
   }, [section, folders, nameTemplate]);
 
   async function applyTemplate() {
-    if (exportRef.current || scanningRef.current) return;
+    if (exportRef.current || audioRef.current || renameBatchRef.current || scanningRef.current) return;
     const draft = templateDraft.trim();
     const unsafe = '<>:"/\\|?*';
     const outsideFields = draft.replace(/\{(?:name|bpm|key|producer)\}/g, '');
@@ -397,7 +488,7 @@ export default function App() {
             {recoveries.map(plan => <div className="rename-recovery" role="alert" key={plan.id}>
               <strong>Interrupted rename</strong>
               <p>{plan.oldFolder} → {plan.newFolder}</p>
-              <button type="button" disabled={busy || exportBusy} onClick={() => void recoverRename(plan)}>Recover rename</button>
+              <button type="button" disabled={busy || exportBusy || audioBusy} onClick={() => void recoverRename(plan)}>Recover rename</button>
             </div>)}
 
             <div className="workspace-layout workspace-layout-inverted">
@@ -434,9 +525,9 @@ export default function App() {
                   <div className="setup-field setup-stems-field">
                     <div>
                       <strong>Smart Rename</strong>
-                      <p>{smartRename ? 'Review names in the queue, then use Rename below it.' : 'Enable to preview names and rename projects without exporting.'}</p>
+                      <p>{smartRename ? 'Review names in the queue, then use Rename below it.' : 'Preview names for projects and MP3/WAV beats, then rename in place.'}</p>
                     </div>
-                    <button className="stems-switch" type="button" role="switch" aria-label="Smart Rename preview" disabled={busy || exportBusy} aria-checked={smartRename} onClick={() => setSmartRename((current) => !current)}><span /></button>
+                    <button className="stems-switch" type="button" role="switch" aria-label="Smart Rename preview" disabled={busy || exportBusy || audioBusy} aria-checked={smartRename} onClick={() => setSmartRename((current) => !current)}><span /></button>
                   </div>
                 </div>
               </section>
@@ -444,12 +535,13 @@ export default function App() {
               <aside ref={queuePanelRef} className={`beat-queue-panel${draggingFolders ? ' is-dragging' : ''}`} aria-labelledby="beat-queue-heading">
                 <div className="queue-heading">
                   <div className="queue-heading-title">
-                    <span className="panel-overline">YOUR PROJECTS</span>
+                    <span className="panel-overline">YOUR BEATS</span>
                     <h2 id="beat-queue-heading">Beat queue <span className="count-pill">{displayedFolders.length}</span></h2>
                   </div>
                   <div className="queue-heading-status">
                     <div className="queue-ready-count" aria-label={`${exported} of ${displayedFolders.length} projects finalized in this batch`}><strong>{exported}</strong><span> / {displayedFolders.length} finalized</span></div>
                     {browserPreview && <button type="button" className="quiet-button" onClick={() => setShowExamples((current) => !current)}>{showExamples ? 'Hide examples' : 'Show examples'}</button>}
+                    <div className="queue-add-actions"><button type="button" className="quiet-button" disabled={browserPreview || busy || exportBusy || audioBusy} onClick={() => void addToQueue(false)}>Add MP3 / WAV</button><button type="button" className="quiet-button" disabled={browserPreview || busy || exportBusy || audioBusy} onClick={() => void addToQueue(true)}>Add folders</button></div>
                   </div>
                 </div>
                 {usingExamples && <div className="queue-preview-notice"><span className="preview-mark" /> Preview data, not local files</div>}
@@ -458,23 +550,29 @@ export default function App() {
                     <div className="queue-empty">
                       <div className="empty-art"><FolderClosed size={23} strokeWidth={1.4} /></div>
                       <strong>No beats added</strong>
-                      <span>Drop folders with FL Studio projects here.</span>
+                      <span>Drop MP3/WAV files or FL Studio project folders here.</span>
                     </div>
                   ) : displayedFolders.map((beat, index) => (
                     <div className="queue-row" key={beat.folder}>
                       <div className="queue-file-symbol"><FileAudio2 size={16} strokeWidth={1.6} /></div>
                       <div className="queue-item-content">
                         <div className="queue-item-top">
-                          <QueueTitle value={exportJobs.find(job => job.folder === beat.folder)?.delivery?.finalName || manualNames[beat.folder] || (smartRename && smartRenamePreview(true, beat.projectFile, beat.namePreview)) || beat.displayName || beat.folderName}
-                            disabled={busy || exportBusy || beat.state !== 'ready'} onSave={name => setManualNames(items => ({ ...items, [beat.folder]: name }))} />
-                          <span className={'queue-status-dot ' + beat.state} title={prettyState(beat.state)} />
+                          <QueueTitle value={exportJobs.find(job => job.folder === beat.folder)?.delivery?.finalName || manualNames[beat.folder] || (smartRename && (isAudioBeat(beat) ? beat.namePreview : smartRenamePreview(true, beat.projectFile, beat.namePreview))) || beat.displayName || beat.folderName}
+                            disabled={busy || exportBusy || audioBusy || beat.state !== 'ready'} onSave={name => setManualNames(items => ({ ...items, [beat.folder]: name }))} />
+                          {(audioStatus.jobs.some(job => job.path === beat.folder && ['analyzing', 'decoding'].includes(job.state)) || exportJobs.some(job => job.folder === beat.folder && ['preparing_source', 'rendering', 'validating', 'analyzing', 'preparing_delivery', 'delivering'].includes(job.state))) && <span className="export-spinner" role="status" aria-label="Processing" />}
+                          {beat.state !== 'ready' && <span className={'queue-status-dot ' + beat.state} title={prettyState(beat.state)} />}
                         </div>
-                        <span className="queue-meta" title={beat.projectFile || beat.detail}>
+                        <span className="queue-meta" title={beat.audioFile || beat.projectFile || beat.detail}>
+                          {isAudioBeat(beat) && <>{beat.audioFile?.split('.').pop()?.toUpperCase()}<span className="queue-meta-separator">·</span></>}
                           {beat.bpm != null ? String(beat.bpm) + ' BPM' : 'BPM pending'}
                           <span className="queue-meta-separator">·</span>
                           {beat.keyHint || (beat.missingKey === false ? 'Key in title' : 'Key to review')}
                         </span>
                         {beat.needsTempoReview && <span className="queue-review-note">Review tempo mismatch</span>}
+                        {audioStatus.jobs.filter(job => job.path === beat.folder).map(job => <div key={job.path} className="queue-key-result" role="status">
+                          {['queued', 'analyzing', 'decoding'].includes(job.state) ? <><span>{job.state === 'queued' ? 'Waiting for Find Key' : 'Finding key…'}</span><progress className="queue-key-progress" aria-label={`Find Key progress for ${beat.folderName}`} max={100} value={job.progress ?? 0} /></> : <span>{job.error || (job.state === 'cancelled' ? 'Find Key cancelled' : job.state === 'title_key' ? 'Key from title preserved; analysis skipped.' : '')}</span>}
+                          {job.analysis && <><KeyResult result={job.analysis} />{beat.missingKey !== false && reviewedKey(job.analysis) && <button type="button" className="queue-find-key" disabled={busy || audioBusy || exportBusy} onClick={() => void useAudioKey(beat, job.analysis!)}>Use estimate in name preview</button>}{beat.missingKey === false && <span>Key from title preserved.</span>}</>}
+                        </div>)}
                         {exportJobs.find(job => job.folder === beat.folder)?.keyAnalysis && <KeyResult result={exportJobs.find(job => job.folder === beat.folder)!.keyAnalysis!} />}
                         {exportJobs.filter(job => job.folder === beat.folder).map(job => <span className={`queue-export-state ${job.state}`} role="status" key={job.folder} title={job.output ? `${job.message}\n${job.output}` : job.message}>
                           {['queued','preparing_source','rendering','validating','key_queued','analyzing','preparing_delivery','delivering'].includes(job.state) && <span className="export-spinner" aria-hidden="true" />}{job.message}
@@ -483,24 +581,25 @@ export default function App() {
                         {exportJobs.filter(job => job.folder === beat.folder && job.audioExported && job.output && !['key_queued', 'analyzing'].includes(job.state)).map(job => <DeliveryPanel
                           key={JSON.stringify([job.output, manualNames[beat.folder] || beat.namePreview || beat.folderName, nameTemplate])}
                           attempt={job.output!} title={manualNames[beat.folder] || beat.namePreview || beat.folderName} template={nameTemplate}
-                          candidate={job.keyAnalysis?.candidate} disabled={browserPreview || busy || exportBusy} onBusy={deliveryBusy} delivered={job.delivery} />)}
+                          candidate={job.keyAnalysis?.candidate} disabled={browserPreview || busy || exportBusy || audioBusy} onBusy={deliveryBusy} delivered={job.delivery} />)}
                       </div>
                       {usingExamples ? <span className="queue-index">{String(index + 1).padStart(2, '0')}</span> : (
-                        <button type="button" disabled={busy || exportBusy} className="remove-button" aria-label={'Remove ' + beat.folderName} title="Remove from queue" onClick={() => { setFolders(items => items.filter(item => item.folder !== beat.folder)); setManualNames(items => { const next = { ...items }; delete next[beat.folder]; return next; }); }}><X size={15} /></button>
+                        <button type="button" disabled={busy || exportBusy || audioBusy} className="remove-button" aria-label={'Remove ' + beat.folderName} title="Remove from queue" onClick={() => { setFolders(items => items.filter(item => item.folder !== beat.folder)); setManualNames(items => { const next = { ...items }; delete next[beat.folder]; return next; }); }}><X size={15} /></button>
                       )}
                     </div>
                   ))}
                 </div>
                 <div className="queue-footer">
                   <div className="queue-actions">
-                    <button className="primary-button" type="button" disabled={busy || exportBusy || browserPreview || recoveries.length > 0 || !folders.some(needsRename)} onClick={() => void renameQueue()} title="Apply queue names to folders and selected FLPs without exporting">
+                    <button className="primary-button" type="button" disabled={!queueActionState.rename} onClick={() => void renameQueue()} title="Apply reviewed names to projects and audio files">
                       <Sparkles size={16} aria-hidden="true" /> Rename
                     </button>
-                    <button className="primary-button" type="button" disabled={!exportBusy && (busy || browserPreview || !status?.exportEngineReady || recoveries.length > 0 || !folders.some(beat => beat.state === 'ready'))} onClick={() => void (exportBusy ? cancelExport() : startExport())} title={exportBusy ? 'Cancel this export batch' : 'Export, detect scale and move to configured destinations'}>
+                    <button className="primary-button" type="button" disabled={!audioBusy && !queueActionState.findKey} onClick={() => void (audioBusy ? cancelAudioAnalysis() : findAudioKeys())} title="Analyze all MP3/WAV beats without exporting or renaming"><FileAudio2 size={16} aria-hidden="true" />{audioBusy ? 'Cancel Key' : 'Find Key'}</button>
+                    <button className="primary-button" type="button" disabled={!exportBusy && !queueActionState.export} onClick={() => void (exportBusy ? cancelExport() : startExport())} title={exportBusy ? 'Cancel this export batch' : 'Export FL Studio projects in this queue'}>
                       <ArrowDownToLine size={16} aria-hidden="true" /> {exportBusy ? 'Cancel' : 'Export'}
                     </button>
                   </div>
-                  <p>{usingExamples ? 'Examples for layout review only.' : busy || exportBusy ? 'Processing…' : 'Drop project folders here.'}</p>
+                  <p>{usingExamples ? 'Examples for layout review only.' : busy || exportBusy || audioBusy ? 'Processing…' : 'Drop MP3, WAV or project folders here.'}</p>
                 </div>
               </aside>
             </div>
@@ -523,7 +622,7 @@ export default function App() {
               <div className="quick-export-preferences" aria-label="Naming template and export destinations">
                 <div className="quick-template">
                   <label htmlFor="top-filename-template">Naming template</label>
-                  <div className="template-editor"><input id="top-filename-template" aria-label="Export filename template" type="text" value={templateDraft} onChange={(e) => setTemplateDraft(e.target.value)} spellCheck={false} /><button type="button" disabled={busy || exportBusy} onClick={applyTemplate}>Save</button></div>
+                  <div className="template-editor"><input id="top-filename-template" aria-label="Export filename template" type="text" value={templateDraft} onChange={(e) => setTemplateDraft(e.target.value)} spellCheck={false} /><button type="button" disabled={busy || exportBusy || audioBusy} onClick={applyTemplate}>Save</button></div>
                   <span>Variables: {'{name}'}, {'{bpm}'}, {'{key}'}, {'{producer}'}</span>
                   {templateMessage && <span role="status" className="template-feedback">{templateMessage}</span>}
                 </div>
