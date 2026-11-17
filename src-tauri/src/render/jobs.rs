@@ -66,6 +66,7 @@ fn update(jobs: &Mutex<Vec<ExportJob>>, index: usize, stage: &str, message: &str
 }
 
 pub(super) struct Operation {
+    _reservation: crate::audio_queue::Reservation,
     running: Arc<AtomicBool>,
     jobs: Arc<Mutex<Vec<ExportJob>>>,
     pub(super) cancel: Arc<AtomicBool>,
@@ -113,11 +114,13 @@ impl Drop for Operation {
 }
 impl ExportState {
     pub(super) fn reserve_operation(&self) -> Result<Operation, String> {
+        let reservation = crate::audio_queue::reserve()?;
         self.running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| "Wait for the current export/delivery to finish")?;
         self.cancel.store(false, Ordering::Release);
         Ok(Operation {
+            _reservation: reservation,
             running: self.running.clone(),
             jobs: self.jobs.clone(),
             cancel: self.cancel.clone(),
@@ -202,6 +205,7 @@ pub fn start_export(
             metadata.modified().map_err(|e| e.to_string())?,
         ));
     }
+    let reservation = crate::audio_queue::reserve()?;
     if state
         .running
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -238,6 +242,7 @@ pub fn start_export(
     let worker = std::thread::Builder::new()
         .name("1ce-export".into())
         .spawn(move || {
+            let _reservation = reservation;
             let _reset = BatchReset {
                 running,
                 jobs: jobs.clone(),

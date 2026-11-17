@@ -9,6 +9,8 @@ use std::time::SystemTime;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BeatFolder {
+    pub kind: &'static str,
+    pub audio_file: Option<String>,
     pub folder: String,
     pub folder_name: String,
     pub project_file: Option<String>,
@@ -30,6 +32,8 @@ pub(crate) fn inspect_folder(path: &Path, template: &str) -> BeatFolder {
         .to_string_lossy()
         .to_string();
     let mut item = BeatFolder {
+        kind: "project",
+        audio_file: None,
         folder: path.to_string_lossy().to_string(),
         folder_name: name,
         project_file: None,
@@ -43,6 +47,38 @@ pub(crate) fn inspect_folder(path: &Path, template: &str) -> BeatFolder {
         missing_key: false,
         needs_tempo_review: false,
     };
+
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("mp3") || e.eq_ignore_ascii_case("wav"))
+    {
+        item.kind = "audio";
+        item.folder_name = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        match crate::render::regular_path(path, false) {
+            Ok(canonical) => {
+                item.folder = canonical.to_string_lossy().into_owned();
+                item.audio_file = path.file_name().map(|s| s.to_string_lossy().into_owned());
+                item.state = "ready";
+                item.detail = "Audio file ? read-only naming preview".into();
+                match naming::preview_audio_title(&item.folder_name, None, template) {
+                    Ok(preview) => {
+                        item.bpm = preview.bpm;
+                        item.missing_key = preview.missing_key;
+                        item.name_preview = Some(preview.proposed);
+                    }
+                    Err(error) => {
+                        item.bpm_warning = Some(format!("Naming preview unavailable: {error}"))
+                    }
+                }
+            }
+            Err(error) => item.detail = error,
+        }
+        return item;
+    }
 
     // Do not follow symbolic links / junctions in the initial scanner.
     match fs::symlink_metadata(path) {
@@ -155,7 +191,12 @@ pub fn scan_beat_folders(paths: Vec<String>, template: Option<String>) -> Vec<Be
     paths
         .into_iter()
         .take(250)
-        .filter(|p| seen.insert(p.to_lowercase()))
+        .filter(|p| {
+            let key = std::fs::canonicalize(p)
+                .map(|p| p.to_string_lossy().to_lowercase())
+                .unwrap_or_else(|_| p.to_lowercase());
+            seen.insert(key)
+        })
         .map(|p| inspect_folder(Path::new(&p), template))
         .collect()
 }
@@ -164,6 +205,50 @@ pub fn scan_beat_folders(paths: Vec<String>, template: Option<String>) -> Vec<Be
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn audio_files_are_deduplicated_and_do_not_modify_content() {
+        let dir = std::env::temp_dir().join(format!("onece-audio-scan-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("beat 140 e.MP3");
+        fs::write(&file, b"unchanged").unwrap();
+        let items = scan_beat_folders(
+            vec![
+                file.to_string_lossy().into_owned(),
+                file.to_string_lossy().into_owned(),
+            ],
+            None,
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, "audio");
+        assert_eq!(items[0].folder_name, "beat 140 e");
+        assert_eq!(items[0].state, "ready");
+        assert_eq!(fs::read(&file).unwrap(), b"unchanged");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn mixed_audio_and_project_queue_retains_each_item() {
+        let dir = std::env::temp_dir().join(format!("onece-mixed-scan-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let project = dir.join("project");
+        fs::create_dir(&project).unwrap();
+        fs::write(project.join("beat.flp"), b"fixture").unwrap();
+        let wav = dir.join("beat ab melody 140 @producer.WaV");
+        fs::write(&wav, b"wav").unwrap();
+        let items = scan_beat_folders(
+            vec![
+                project.to_string_lossy().into_owned(),
+                wav.to_string_lossy().into_owned(),
+            ],
+            None,
+        );
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].kind, "project");
+        assert_eq!(items[1].kind, "audio");
+        assert!(items[1].name_preview.as_ref().unwrap().contains("ab"));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn scan_detects_one_flp_without_touching_it() {

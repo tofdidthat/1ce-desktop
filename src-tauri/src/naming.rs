@@ -193,6 +193,24 @@ pub fn preview_title(
 ) -> Result<NamePreview, String> {
     preview_internal(title, flp_bpm, detected_key, template, false)
 }
+pub(crate) fn preview_audio_title(
+    title: &str,
+    detected_key: Option<&str>,
+    template: &str,
+) -> Result<NamePreview, String> {
+    let title_key = title_key(title).map(|(root, mode)| match mode.as_deref() {
+        Some("minor") => format!("{root}m"),
+        Some("major") => format!("{root}maj"),
+        _ => root,
+    });
+    preview_internal(
+        title,
+        None,
+        title_key.as_deref().or(detected_key),
+        template,
+        true,
+    )
+}
 pub(crate) fn confirmed_title(
     title: &str,
     flp_bpm: Option<f64>,

@@ -377,6 +377,7 @@ pub fn execute_smart_rename(
     state: tauri::State<RenameState>,
     id: String,
 ) -> Result<String, String> {
+    let _reservation = crate::audio_queue::reserve()?;
     let mut plans = state.0.lock().map_err(|e| e.to_string())?;
     let plan = plans
         .remove(&id)
@@ -403,6 +404,7 @@ pub fn recover_smart_rename(
     state: tauri::State<RenameState>,
     id: String,
 ) -> Result<String, String> {
+    let _reservation = crate::audio_queue::reserve()?;
     let _guard = state.0.lock().map_err(|e| e.to_string())?;
     let (log, plan) = pending(&logs(&app)?)?
         .into_iter()

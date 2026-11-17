@@ -80,6 +80,12 @@ fn analyze_impl(
     on_progress: impl Fn(u8),
 ) -> Result<Analysis, String> {
     check(cancel)?;
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("mp3"))
+    {
+        return analyze_mp3(path, cancel, wait, on_progress);
+    }
     let _guard = loop {
         match ANALYSIS_LOCK.try_lock() {
             Ok(guard) => break guard,
@@ -175,6 +181,145 @@ fn analyze_impl(
     }
     check(cancel)?;
     on_progress(100);
+    Ok(result)
+}
+
+// Decode a bounded MP3 excerpt locally; the original is opened read-only.
+fn analyze_mp3(
+    path: &Path,
+    cancel: &AtomicBool,
+    wait: bool,
+    progress: impl Fn(u8),
+) -> Result<Analysis, String> {
+    use std::io::Write;
+    use symphonia::core::{
+        audio::SampleBuffer, codecs::DecoderOptions, formats::FormatOptions, io::MediaSourceStream,
+        meta::MetadataOptions, probe::Hint,
+    };
+    let path = crate::render::regular_path(path, false)?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1);
+    }
+    let input = options.open(&path).map_err(|e| e.to_string())?;
+    let before = input.metadata().map_err(|e| e.to_string())?;
+    let source = MediaSourceStream::new(Box::new(input), Default::default());
+    let mut hint = Hint::new();
+    hint.with_extension("mp3");
+    let mut format = symphonia::default::get_probe()
+        .format(
+            &hint,
+            source,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
+        .map_err(|e| e.to_string())?
+        .format;
+    let track = format.default_track().ok_or("MP3 has no audio track")?;
+    let track_id = track.id;
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .map_err(|e| e.to_string())?;
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let temp = Temp(std::env::temp_dir().join(format!(
+            "onece-key-{}-{}.wav",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| e.to_string())?
+                .as_nanos()
+        )));
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp.0)
+        .map_err(|e| e.to_string())?;
+    let mut output = std::io::BufWriter::new(file);
+    output.write_all(&[0u8; 44]).map_err(|e| e.to_string())?;
+    let mut rate = 0u32;
+    let mut channels = 0u16;
+    let mut bytes = 0u32;
+    loop {
+        check(cancel)?;
+        let packet = match format.next_packet() {
+            Ok(p) => p,
+            Err(symphonia::core::errors::Error::IoError(e))
+                if e.kind() == std::io::ErrorKind::UnexpectedEof =>
+            {
+                break
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        if packet.track_id() != track_id {
+            continue;
+        }
+        let decoded = decoder.decode(&packet).map_err(|e| e.to_string())?;
+        let spec = *decoded.spec();
+        let c = spec.channels.count() as u16;
+        if rate == 0 {
+            rate = spec.rate;
+            channels = c;
+        }
+        if rate != spec.rate
+            || channels != c
+            || channels == 0
+            || channels > 2
+            || !(8000..=192000).contains(&rate)
+        {
+            return Err("Unsupported or changing MP3 format".into());
+        }
+        let mut samples = SampleBuffer::<i16>::new(decoded.capacity() as u64, spec);
+        samples.copy_interleaved_ref(decoded);
+        let limit = rate as usize * channels as usize * 60;
+        let remaining = limit.saturating_sub(bytes as usize / 2);
+        for sample in samples.samples().iter().take(remaining) {
+            output
+                .write_all(&sample.to_le_bytes())
+                .map_err(|e| e.to_string())?;
+            bytes += 2;
+        }
+        if remaining <= samples.samples().len() {
+            break;
+        }
+    }
+    if rate == 0 || bytes == 0 {
+        return Err("MP3 contains no audio".into());
+    }
+    output.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    let mut header = Vec::new();
+    header.extend(b"RIFF");
+    header.extend((36 + bytes).to_le_bytes());
+    header.extend(b"WAVEfmt ");
+    header.extend(16u32.to_le_bytes());
+    header.extend(1u16.to_le_bytes());
+    header.extend(channels.to_le_bytes());
+    header.extend(rate.to_le_bytes());
+    header.extend((rate * channels as u32 * 2).to_le_bytes());
+    header.extend((channels * 2).to_le_bytes());
+    header.extend(16u16.to_le_bytes());
+    header.extend(b"data");
+    header.extend(bytes.to_le_bytes());
+    output.write_all(&header).map_err(|e| e.to_string())?;
+    output.flush().map_err(|e| e.to_string())?;
+    drop(output);
+    let after = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+    if before.len() != after.len() || before.modified().ok() != after.modified().ok() {
+        return Err("Audio changed during MP3 decode".into());
+    }
+    let mut result = analyze_impl(&temp.0, cancel, wait, progress)?;
+    let after = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+    if before.len() != after.len() || before.modified().ok() != after.modified().ok() {
+        return Err("Audio changed during key analysis".into());
+    }
+    result.audio_path = path.to_string_lossy().into_owned();
     Ok(result)
 }
 
@@ -778,7 +923,11 @@ mod tests {
 
 #[tauri::command]
 pub async fn analyze_audio_key(path: String) -> Result<Analysis, String> {
-    tauri::async_runtime::spawn_blocking(move || analyze(Path::new(&path), &AtomicBool::new(false)))
-        .await
-        .map_err(|e| e.to_string())?
+    let reservation = crate::audio_queue::reserve()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _reservation = reservation;
+        analyze(Path::new(&path), &AtomicBool::new(false))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

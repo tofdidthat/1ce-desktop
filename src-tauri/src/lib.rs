@@ -1,3 +1,4 @@
+mod audio_queue;
 mod flp_metadata;
 mod key;
 mod naming;
@@ -37,9 +38,15 @@ fn preview_beat_name(
     naming::preview_title(&title, flp_bpm, detected_key.as_deref(), &template)
 }
 
+#[tauri::command]
+fn preview_audio_name(title: String, detected_key: Option<String>, template: String) -> Result<naming::NamePreview, String> {
+    naming::preview_audio_title(&title, detected_key.as_deref(), &template)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(audio_queue::AudioState::default())
         .manage(rename::RenameState::default())
         .manage(render::ExportState::default())
         .manage(render::finalize::DeliveryState::default())
@@ -83,7 +90,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_app_status,
             scanner::scan_beat_folders,
+            audio_queue::start_audio_analysis,
+            audio_queue::audio_analysis_status,
+            audio_queue::cancel_audio_analysis,
+            audio_queue::rename_audio_files,
             preview_beat_name,
+            preview_audio_name,
             rename::prepare_smart_rename,
             rename::execute_smart_rename,
             rename::pending_smart_renames,
