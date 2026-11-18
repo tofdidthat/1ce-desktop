@@ -287,7 +287,6 @@ export default function App() {
       // Retain the new path even if the follow-up scanner fails.
       setFolders(items => items.map(item => item.folder === beat.folder ? { ...item, folder: newFolder, folderName: proposed, projectFile: plan.newFile } : item));
       setManualNames(items => { const next = { ...items }; delete next[beat.folder]; next[newFolder] = proposed; return next; });
-      setRenameMessage(`Renamed folder and FLP to ${proposed}. No export was performed.`);
       const scanned = await invoke<BeatFolder[]>('scan_beat_folders', { paths: queue.map(item => item.folder === beat.folder ? newFolder : item.folder), template: nameTemplate });
       setFolders(scanned);
       return scanned;
