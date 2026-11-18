@@ -513,7 +513,7 @@ export default function App() {
                   <div className="setup-field setup-stems-field">
                     <div>
                       <strong>Smart Rename</strong>
-                      <p>{smartRename ? 'Review names in the queue, then use Rename below it.' : 'Preview names for projects and MP3/WAV beats, then rename in place.'}</p>
+                      <p>{smartRename ? 'Review names in the queue, then use Rename.' : 'Preview names for projects and MP3/WAV beats, then rename in place.'}</p>
                     </div>
                     <button className="stems-switch" type="button" role="switch" aria-label="Smart Rename preview" disabled={busy || exportBusy || audioBusy} aria-checked={smartRename} onClick={() => setSmartRename((current) => !current)}><span /></button>
                   </div>
@@ -530,6 +530,14 @@ export default function App() {
                     <div className="queue-ready-count" aria-label={`${exported} of ${displayedFolders.length} projects finalized in this batch`}><strong>{exported}</strong><span> / {displayedFolders.length} finalized</span></div>
                     {browserPreview && <button type="button" className="quiet-button" onClick={() => setShowExamples((current) => !current)}>{showExamples ? 'Hide examples' : 'Show examples'}</button>}
                   </div>
+                </div>
+                <div className="queue-actions">
+                  <button className="primary-button" type="button" disabled={!queueActionState.rename} onClick={() => void renameQueue()} title="Apply reviewed names to projects and audio files">
+                    <Sparkles size={16} aria-hidden="true" /> Rename
+                  </button>
+                  <button className="primary-button" type="button" disabled={!audioBusy && !queueActionState.findKey} onClick={() => void (audioBusy ? cancelAudioAnalysis() : findAudioKeys())} title="Analyze all MP3/WAV beats without exporting or renaming">
+                    <FileAudio2 size={16} aria-hidden="true" /> {audioBusy ? 'Cancel Key' : 'Find Key'}
+                  </button>
                 </div>
                 {usingExamples && <div className="queue-preview-notice"><span className="preview-mark" /> Preview data, not local files</div>}
                 <div className="queue-list">
@@ -577,15 +585,9 @@ export default function App() {
                   ))}
                 </div>
                 <div className="queue-footer">
-                  <div className="queue-actions">
-                    <button className="primary-button" type="button" disabled={!queueActionState.rename} onClick={() => void renameQueue()} title="Apply reviewed names to projects and audio files">
-                      <Sparkles size={16} aria-hidden="true" /> Rename
-                    </button>
-                    <button className="primary-button" type="button" disabled={!audioBusy && !queueActionState.findKey} onClick={() => void (audioBusy ? cancelAudioAnalysis() : findAudioKeys())} title="Analyze all MP3/WAV beats without exporting or renaming"><FileAudio2 size={16} aria-hidden="true" />{audioBusy ? 'Cancel Key' : 'Find Key'}</button>
-                    <button className="primary-button" type="button" disabled={!exportBusy && !queueActionState.export} onClick={() => void (exportBusy ? cancelExport() : startExport())} title={exportBusy ? 'Cancel this export batch' : 'Export FL Studio projects in this queue'}>
-                      <ArrowDownToLine size={16} aria-hidden="true" /> {exportBusy ? 'Cancel' : 'Export'}
-                    </button>
-                  </div>
+                  <button className="primary-button" type="button" disabled={!exportBusy && !queueActionState.export} onClick={() => void (exportBusy ? cancelExport() : startExport())} title={exportBusy ? 'Cancel this export batch' : 'Export FL Studio projects in this queue'}>
+                    <ArrowDownToLine size={16} aria-hidden="true" /> {exportBusy ? 'Cancel' : 'Export'}
+                  </button>
                   {(busy || exportBusy || audioBusy) && <p role="status">Processing&#8230;</p>}
                 </div>
               </aside>

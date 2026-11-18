@@ -103,6 +103,13 @@ html.timer-view,html.timer-view body,html.timer-view #root{background:#09080e}
 .timer-popover.queue-mode .queue-heading{padding:7px 7px 6px;gap:4px}
 .timer-popover.queue-mode .queue-heading-title .panel-overline{font-size:8px}
 .timer-popover.queue-mode .queue-heading-title h2{font-size:12px;margin:4px 0 0;gap:4px}
+.timer-popover.queue-mode .queue-heading-title .count-pill{min-width:16px;padding:3px 4px;font-size:9px}
+.timer-popover.queue-mode .queue-ready-count{gap:2px}
+.timer-popover.queue-mode .queue-ready-count strong{font-size:16px}
+.timer-popover.queue-mode .queue-ready-count span{font-size:8px}
+.timer-popover.queue-mode .queue-actions{padding:0 7px 6px}
+.timer-popover.queue-mode .primary-button{min-height:26px;padding:4px;gap:4px;font-size:9px}
+.timer-popover.queue-mode .primary-button svg{width:12px;height:12px}
 .timer-queue-add{display:flex;align-items:center;gap:3px;padding:4px 5px;border:1px solid #ffffff12;border-radius:7px;background:#ffffff08;color:#c4b5fd;font:inherit;font-size:8px;white-space:nowrap}
 .timer-queue-add:disabled{opacity:.5;cursor:wait}
 .timer-popover.queue-mode .queue-list{min-height:0}
@@ -113,13 +120,10 @@ html.timer-view,html.timer-view body,html.timer-view #root{background:#09080e}
 .timer-popover.queue-mode .queue-meta{font-size:8px}
 .timer-popover.queue-mode .queue-footer{padding:6px 7px}
 .timer-popover.queue-mode .queue-footer p{margin:0}
-.timer-popover.queue-mode .queue-empty{min-height:180px}
+.timer-popover.queue-mode .queue-empty{min-height:100%;padding:12px}
 .timer-popover.queue-mode .remove-button{display:grid;place-items:center;width:22px;height:22px;flex:0 0 22px;border:0;border-radius:5px;background:transparent;color:#8a8596}
 .timer-popover.queue-mode .remove-button:hover{background:#ffffff0b;color:#f5f3ff}
 .timer-popover.queue-mode .queue-error{color:#e79aa4}
 .timer-history-summary,.timer-manual-entry,.timer-history-list{border-radius:16px;background:#ffffff06;border-color:#ffffff0b}
 
-.timer-queue-actions{display:flex;gap:5px;margin-bottom:5px}.timer-queue-actions button{flex:1;border:1px solid #ffffff20;border-radius:6px;background:#30263d;color:#e9dfff;padding:5px;font-size:9px}.timer-queue-actions button:disabled{opacity:.4}
-
-.timer-queue-finalized { margin-top: 3px; color: #a8a8ad; font-size: 10px; }
 .timer-beat-queue .queue-item-top .export-spinner { flex: 0 0 auto; }
