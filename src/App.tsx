@@ -13,7 +13,7 @@ import { reviewedKey, type KeyAnalysis, type AudioStatus, type AudioRenameResult
 import {
   ArrowDownToLine, Check, CircleAlert,
   CircleHelp, CloudUpload, FileAudio2, FolderClosed,
-  Clock3, HardDrive, ListMusic, Settings2, ShieldCheck, Sparkles, X,
+  Clock3, HardDrive, ListMusic, Settings2, Sparkles, X,
 } from 'lucide-react';
 
 type Section = 'organize' | 'upload' | 'timer' | 'settings';
@@ -648,7 +648,6 @@ export default function App() {
               <div className="setting-row"><div className="setting-icon"><CircleHelp size={19} /></div><div className="setting-copy"><strong>About 1CE Desktop</strong><span>{status?.version || '0.2.0-alpha.1'} · Windows-first · Local by design</span></div><span className="setting-state">Alpha</span></div>
             </section>
             {error && <div className="error-banner" role="alert">{error}</div>}
-            <div className="info-note"><ShieldCheck size={17} /><span>Preferences stay local. Audio is validated, key estimates require review, and final delivery copies your files. Upload is not connected yet.</span></div>
           </div>
         )}
         <footer className="footer"><span>1CE Desktop <span className="footer-separator">·</span> Alpha</span><span>Made for producers</span></footer>

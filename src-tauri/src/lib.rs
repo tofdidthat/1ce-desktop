@@ -43,9 +43,23 @@ fn preview_audio_name(title: String, detected_key: Option<String>, template: Str
     naming::preview_audio_title(&title, detected_key.as_deref(), &template)
 }
 
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        show_main_window(app);
+    }));
+
+    builder
         .manage(audio_queue::AudioState::default())
         .manage(rename::RenameState::default())
         .manage(render::ExportState::default())
@@ -66,7 +80,9 @@ pub fn run() {
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 production_timer::checkpoint_now(window.app_handle());
-                if production_timer::should_keep_running(window.app_handle()) {
+                api.prevent_close();
+                let _ = window.hide();
+                if production_timer::is_enabled(window.app_handle()) {
                     let anchor = window
                         .outer_position()
                         .ok()
@@ -78,11 +94,7 @@ pub fn run() {
                             )
                         })
                         .unwrap_or(tauri::PhysicalPosition::new(0.0, 0.0));
-                    api.prevent_close();
-                    let _ = window.hide();
                     production_timer::show_after_main_hidden(window.app_handle().clone(), anchor);
-                } else {
-                    window.app_handle().exit(0);
                 }
             }
         })

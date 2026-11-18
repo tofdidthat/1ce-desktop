@@ -364,7 +364,7 @@ pub fn sync_tray(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<ProductionTimerState>();
     let enabled = state.store.lock().map_err(|_| "Timer lock failed")?.enabled;
     let mut tray = state.tray.lock().map_err(|_| "Tray lock failed")?;
-    if enabled && tray.is_none() {
+    if tray.is_none() {
         let app_handle = app.clone();
         let menu = MenuBuilder::new(app)
             .text(OPEN_DESKTOP, "Open 1CE Desktop")
@@ -379,16 +379,11 @@ pub fn sync_tray(app: &AppHandle) -> Result<(), String> {
         *tray = Some(
             TrayIconBuilder::with_id(TIMER_TRAY)
                 .icon(icon)
-                .tooltip("1CE Production Timer")
+                .tooltip("1CE Desktop")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {
-                    OPEN_DESKTOP => {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                        }
-                    }
+                    OPEN_DESKTOP => crate::show_main_window(app),
                     SHOW_TASKS => {
                         let _ = crate::task_overlay::show_collapsed(app);
                     }
@@ -422,18 +417,22 @@ pub fn sync_tray(app: &AppHandle) -> Result<(), String> {
                     {
                         let app = app_handle.clone();
                         tauri::async_runtime::spawn(async move {
-                            let _ = toggle_window(&app, position);
+                            if is_enabled(&app) {
+                                let _ = toggle_window(&app, position);
+                            } else {
+                                crate::show_main_window(&app);
+                            }
                         });
                     }
                 })
                 .build(app)
                 .map_err(|e| e.to_string())?,
         );
-    } else if !enabled {
+    }
+    if !enabled {
         if let Some(window) = app.get_webview_window(TIMER_WINDOW) {
             let _ = window.hide();
         }
-        tray.take();
     }
     Ok(())
 }
@@ -448,7 +447,7 @@ fn session_running(app: &AppHandle) -> bool {
     })
 }
 
-pub fn should_keep_running(app: &AppHandle) -> bool {
+pub fn is_enabled(app: &AppHandle) -> bool {
     let state = app.state::<ProductionTimerState>();
     state.store.lock().is_ok_and(|store| store.enabled)
 }
