@@ -39,6 +39,7 @@ html.task-strip-view #root {
   user-select: none;
 }
 .task-dock-handle-grip { width: 29px; height: 3px; border-radius: 3px; background: #a794d6; transition: background .15s; pointer-events: none; }
+.task-dock-grab:focus-visible { outline: 1px solid #d1baff; outline-offset: -1px; }
 .task-dock-grab:hover .task-dock-handle-grip { background: #d1baff; }
 .is-expanded .task-dock-grab { height: 12px; background: transparent; border-color: transparent; }
 .is-expanded .task-dock-handle-grip { width: 26px; height: 2px; background: #53505a; }
@@ -100,16 +101,12 @@ html.task-strip-view #root {
   height: 5px;
   transition: width 180ms ease-out, height 180ms ease-out;
 }
-.task-dock:not(.is-expanded):is(.is-preview, :focus-within) .task-dock-grab {
-  width: 52px;
-  height: 12px;
+.task-dock-label { position: absolute; font-size: 11px; font-weight: 550; opacity: 0; pointer-events: none; }
+@media (min-width: 85px) {
+  .task-dock:not(.is-expanded) .task-dock-grab { width: 100%; height: 24px; }
+  .task-dock:not(.is-expanded) .task-dock-label { opacity: 1; transition: opacity 70ms ease-out 140ms; }
+  .task-dock:not(.is-expanded) .task-dock-handle-grip { opacity: 0; }
 }
-.task-dock-label { position: absolute; font-size: 8px; opacity: 0; pointer-events: none; }
-.task-dock:not(.is-expanded):is(.is-preview, :focus-within) .task-dock-label {
-  opacity: 1;
-  transition: opacity 70ms ease-out 140ms;
-}
-.task-dock:not(.is-expanded):is(.is-preview, :focus-within) .task-dock-handle-grip { opacity: 0; }
 @media (prefers-reduced-motion: reduce) {
   .task-dock .task-dock-grab, .task-dock .task-dock-label { transition: none !important; }
 }

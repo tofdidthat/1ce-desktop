@@ -27,8 +27,6 @@ export function TaskStrip() {
   const [error, setError] = useState('');
   const panelRef = useRef<HTMLElement>(null);
   const expandedRef = useRef(false);
-  const suppressHover = useRef(false);
-  const [preview, setPreview] = useState(false);
   const generation = useRef(0);
   const dragRef = useRef<DragState | null>(null);
   const dayRef = useRef(day);
@@ -52,9 +50,7 @@ export function TaskStrip() {
     if (expandedRef.current === open && !fromNative) return;
     expandedRef.current = open;
     setExpanded(open);
-    setPreview(false);
     if (!open) {
-      suppressHover.current = !!document.querySelector('.task-dock:hover');
       window.clearTimeout(noticeTimer.current);
       setNotice('');
       (document.activeElement as HTMLElement | null)?.blur();
@@ -143,6 +139,7 @@ export function TaskStrip() {
       }
       if (!native) return;
       pending = true;
+      const revision = generation.current;
       try {
         const { jobs } = await invoke<ExportStatus>('export_status');
         if (disposed) return;
@@ -151,7 +148,7 @@ export function TaskStrip() {
           const id = taskId(job);
           if (seenRef.current!.has(id)) continue;
           seenRef.current!.add(id);
-          if (seeded) showNotice(taskName(job));
+          if (seeded && revision === generation.current) showNotice(taskName(job));
         }
         seeded = true;
         try { localStorage.setItem(SEEN_KEY, JSON.stringify([...seenRef.current!].slice(-100))); } catch { /* Notifications still work in this process. */ }
@@ -186,9 +183,7 @@ export function TaskStrip() {
 
   const tasks = [...DAILY_TASKS, ...day.custom];
   const done = tasks.filter(task => day.completed.includes(task.id)).length;
-  return <main className={'task-dock' + (expanded ? ' is-expanded' : preview ? ' is-preview' : '')}
-    onPointerEnter={() => { if (!suppressHover.current && !expandedRef.current) setPreview(true); }}
-    onPointerLeave={() => { suppressHover.current = false; setPreview(false); }}
+  return <main className={'task-dock' + (expanded ? ' is-expanded' : '')}
     onKeyDown={event => { if (event.key === 'Escape') { (document.activeElement as HTMLElement)?.blur(); resize(false); } }}>
     <div className="task-dock-grab" role="button" tabIndex={0}
       aria-expanded={expanded} aria-label="Today Tasks, drag left or right" title="Drag left or right"

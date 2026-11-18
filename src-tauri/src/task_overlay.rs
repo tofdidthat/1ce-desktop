@@ -8,6 +8,8 @@ use tauri::{
 const TASK_OVERLAY: &str = "task-overlay";
 const COLLAPSED_WIDTH: f64 = 52.0;
 const COLLAPSED_HEIGHT: f64 = 12.0;
+const PREVIEW_WIDTH: f64 = 100.0;
+const PREVIEW_HEIGHT: f64 = 24.0;
 const EXPANDED_WIDTH: f64 = 210.0;
 const MIN_EXPANDED_HEIGHT: f64 = 90.0;
 const MAX_EXPANDED_HEIGHT: f64 = 390.0;
@@ -24,6 +26,8 @@ struct Placement {
     anchor: Option<Anchor>,
     drag_origin: Option<(f64, f64)>,
     expanded: bool,
+    preview: bool,
+    suppress_preview: bool,
     height: f64,
 }
 
@@ -39,7 +43,7 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
     let anchor = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<Anchor>(&bytes).ok())
         .filter(|anchor| anchor.fraction.is_finite() && (0.0..=1.0).contains(&anchor.fraction));
     app.manage(TaskOverlayState {
-        placement: Mutex::new(Placement { anchor, drag_origin: None, expanded: false, height: 330.0 }),
+        placement: Mutex::new(Placement { anchor, drag_origin: None, expanded: false, preview: false, suppress_preview: false, height: 330.0 }),
         path,
     });
     let window = WebviewWindowBuilder::new(app, TASK_OVERLAY, WebviewUrl::App("index.html?view=tasks".into()))
@@ -91,9 +95,9 @@ fn place_and_show(app: &AppHandle) -> Result<(), String> {
     }).or_else(|| monitors.first()).ok_or("No display is available for Tasks")?;
     let work = monitor.work_area();
     let scale = monitor.scale_factor();
-    let width = if placement.expanded { EXPANDED_WIDTH } else { COLLAPSED_WIDTH }
+    let width = if placement.expanded { EXPANDED_WIDTH } else if placement.preview { PREVIEW_WIDTH } else { COLLAPSED_WIDTH }
         .min(work.size.width as f64 / scale);
-    let height = if placement.expanded { placement.height } else { COLLAPSED_HEIGHT }
+    let height = if placement.expanded { placement.height } else if placement.preview { PREVIEW_HEIGHT } else { COLLAPSED_HEIGHT }
         .min(work.size.height as f64 / scale);
     let width_px = (width * scale).round() as i32;
     let fraction = placement.anchor.as_ref().map_or(0.5, |anchor| anchor.fraction);
@@ -114,7 +118,10 @@ fn place_and_show(app: &AppHandle) -> Result<(), String> {
     window.set_position(PhysicalPosition::new((center - width_px as f64 / 2.0).round() as i32, work.position.y))
         .map_err(|error| error.to_string())?;
     // Hover and notifications never explicitly request focus. Typing can focus by user click.
-    window.show().map_err(|error| error.to_string())
+    if !window.is_visible().map_err(|error| error.to_string())? {
+        window.show().map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 pub fn show_collapsed(app: &AppHandle) -> Result<(), String> {
@@ -122,6 +129,8 @@ pub fn show_collapsed(app: &AppHandle) -> Result<(), String> {
         let state = app.state::<TaskOverlayState>();
         let mut placement = state.placement.lock().map_err(|error| error.to_string())?;
         placement.expanded = false;
+        placement.preview = false;
+        placement.suppress_preview = true;
     }
     #[cfg(windows)]
     outside_click::set_expanded(false);
@@ -137,6 +146,8 @@ pub fn task_overlay_set_expanded(app: AppHandle, expanded: bool, height: Option<
         let mut placement = state.placement.lock().map_err(|error| error.to_string())?;
         if height_only == Some(true) && !placement.expanded { return Ok(()); }
         placement.expanded = expanded;
+        placement.preview = false;
+        placement.suppress_preview = !expanded;
         if let Some(height) = height.filter(|value| value.is_finite()) {
             placement.height = height.clamp(MIN_EXPANDED_HEIGHT, MAX_EXPANDED_HEIGHT);
         }
@@ -187,7 +198,7 @@ pub fn task_overlay_drag(app: AppHandle, phase: String, delta_x: f64) -> Result<
 #[cfg(windows)]
 mod outside_click {
     use super::*;
-    use std::sync::{mpsc, OnceLock, atomic::{AtomicBool, Ordering}};
+    use std::sync::{mpsc, OnceLock, atomic::{AtomicUsize, Ordering}};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW,
         TranslateMessage, UnhookWindowsHookEx, MSLLHOOKSTRUCT, MSG, WH_MOUSE_LL,
@@ -195,14 +206,21 @@ mod outside_click {
     };
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 
-    static EXPANDED: AtomicBool = AtomicBool::new(false);
-    pub(super) fn set_expanded(value: bool) { EXPANDED.store(value, Ordering::Release); }
-    static CLICKS: OnceLock<mpsc::Sender<(i32, i32)>> = OnceLock::new();
+    // Odd epochs identify individual openings. Height updates keep the same epoch.
+    static OPEN_EPOCH: AtomicUsize = AtomicUsize::new(0);
+    fn next_epoch(current: usize, expanded: bool) -> Option<usize> {
+        (expanded != (current % 2 == 1)).then(|| current.wrapping_add(1))
+    }
+    pub(super) fn set_expanded(value: bool) {
+        let _ = OPEN_EPOCH.try_update(Ordering::AcqRel, Ordering::Acquire, |current| next_epoch(current, value));
+    }
+    static CLICKS: OnceLock<mpsc::Sender<(usize, (i32, i32))>> = OnceLock::new();
 
     unsafe extern "system" fn mouse_hook(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
-        if EXPANDED.load(Ordering::Acquire) && code >= 0 && (message == WM_LBUTTONDOWN as usize || message == WM_RBUTTONDOWN as usize) {
+        let epoch = OPEN_EPOCH.load(Ordering::Acquire);
+        if epoch % 2 == 1 && code >= 0 && (message == WM_LBUTTONDOWN as usize || message == WM_RBUTTONDOWN as usize) {
             let point = (*(data as *const MSLLHOOKSTRUCT)).pt;
-            if let Some(sender) = CLICKS.get() { let _ = sender.send((point.x, point.y)); }
+            if let Some(sender) = CLICKS.get() { let _ = sender.send((epoch, (point.x, point.y))); }
         }
         CallNextHookEx(std::ptr::null_mut(), code, message, data)
     }
@@ -217,7 +235,32 @@ mod outside_click {
         expanded && !dragging && outside(point, origin, size)
     }
 
+    // Sample the cursor without enlarging the resting window or collecting mouse moves.
+    // Recheck live geometry on the UI thread so queued samples cannot reopen a closed panel.
+    fn update_preview(app: &AppHandle) {
+        let Ok(window) = task_overlay_window(app) else { return; };
+        let state = app.state::<TaskOverlayState>();
+        let Ok(mut placement) = state.placement.try_lock() else { return; };
+        if placement.expanded || placement.drag_origin.is_some() { return; }
+        let (Ok(point), Ok(origin), Ok(size), Ok(scale)) = (app.cursor_position(), window.outer_position(), window.outer_size(), window.scale_factor()) else { return; };
+        let dx = (point.x - origin.x as f64 - size.width as f64 / 2.0).abs() / scale;
+        let dy = (point.y - origin.y as f64) / scale;
+        let near = dx <= 34.0 && (0.0..=20.0).contains(&dy);
+        let within_preview = dx <= PREVIEW_WIDTH / 2.0 + 1.0 && (0.0..=PREVIEW_HEIGHT + 1.0).contains(&dy);
+        if !within_preview { placement.suppress_preview = false; }
+        let next = preview_visible(placement.preview, placement.suppress_preview, near, within_preview);
+        if next == placement.preview { return; }
+        placement.preview = next;
+        drop(placement);
+        let _ = place_and_show(app);
+    }
+
+    fn preview_visible(current: bool, suppressed: bool, near: bool, within: bool) -> bool {
+        !suppressed && (near || (current && within))
+    }
+
     pub fn start(app: AppHandle) -> Result<(), String> {
+        let preview_app = app.clone();
         let (click_tx, click_rx) = mpsc::channel();
         CLICKS.set(click_tx).map_err(|_| "Tasks click observer already started".to_string())?;
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
@@ -234,9 +277,10 @@ mod outside_click {
         });
         if !ready_rx.recv().map_err(|error| error.to_string())? { return Err("Could not start Tasks click observer".into()); }
         std::thread::spawn(move || {
-            while let Ok(point) = click_rx.recv() {
+            while let Ok((epoch, point)) = click_rx.recv() {
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || {
+                    if epoch != OPEN_EPOCH.load(Ordering::Acquire) { return; }
                     let Some(window) = handle.get_webview_window(TASK_OVERLAY) else { return; };
                     let state = handle.state::<TaskOverlayState>();
                     let Ok(placement) = state.placement.lock() else { return; };
@@ -248,12 +292,40 @@ mod outside_click {
                 });
             }
         });
+        let probe = preview_app;
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(65));
+            if OPEN_EPOCH.load(Ordering::Acquire) % 2 == 1 { continue; }
+            let handle = probe.clone();
+            let (done, completed) = mpsc::sync_channel(1);
+            if probe.run_on_main_thread(move || {
+                update_preview(&handle);
+                let _ = done.send(());
+            }).is_err() || completed.recv().is_err() { break; }
+        });
         Ok(())
     }
 
     #[cfg(test)]
     mod tests {
         use super::{outside, should_dismiss};
+        #[test]
+        fn rapid_reopen_invalidates_clicks_from_the_previous_panel() {
+            let first = super::next_epoch(0, true).unwrap();
+            assert_eq!(super::next_epoch(first, true), None);
+            let closed = super::next_epoch(first, false).unwrap();
+            let reopened = super::next_epoch(closed, true).unwrap();
+            assert_ne!(first, reopened);
+        }
+
+        #[test]
+        fn delayed_proximity_after_close_cannot_reveal_the_label() {
+            assert!(!super::preview_visible(false, true, true, true));
+            assert!(super::preview_visible(false, false, true, true));
+            assert!(super::preview_visible(true, false, false, true));
+            assert!(!super::preview_visible(true, false, false, false));
+        }
+
         #[test]
         fn ignores_inside_collapsed_and_dragging() {
             let rect = ((0, 0), (210, 320));
