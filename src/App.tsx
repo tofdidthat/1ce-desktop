@@ -453,7 +453,6 @@ export default function App() {
           <NavItem label="Settings" Icon={Settings2} active={section === 'settings'} onClick={() => { setError(null); setSection('settings'); }} />
           <div className="sidebar-info">
             <span className="service-dot" aria-hidden="true" />
-            <span>{status ? 'Rust connected' : 'Design preview'}</span>
             <span className="sidebar-version">v0.2</span>
           </div>
         </div>
@@ -464,11 +463,9 @@ export default function App() {
           <div className="page-content organize-page">
             <header className="page-heading organize-heading">
               <div>
-                <span className="overline">LOCAL WORKSPACE / 01</span>
                 <h1>Organize<span className="title-period">.</span></h1>
                 <p className="page-description">From projects to finished beats. Quietly, in the background.</p>
               </div>
-              <div className="heading-caption"><span className="caption-led" /> Local workspace</div>
             </header>
 
             {error && (
@@ -492,7 +489,6 @@ export default function App() {
                     <h2 id="export-setup-heading">Export setup</h2>
                     <p>Everything in one place before the batch starts.</p>
                   </div>
-                  <span className="setup-draft">Preview</span>
                 </div>
                 <div className="setup-fields">
                   <div className="setup-field">
