@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { QueueFooterActions } from './QueueFooterActions';
 import { emit, listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -187,14 +188,6 @@ export function ProductionTimerPopover() {
           </div>
         </div>
       </div>
-      <div className="queue-actions">
-        <button className="primary-button" type="button" disabled={!queueActions.rename || queueBusy || queueActions.queue !== JSON.stringify(folders)} onClick={() => void emit(QUEUE_ACTION, { action: 'rename', queue: JSON.stringify(folders) })}>
-          <Sparkles size={16} aria-hidden="true" /> Rename
-        </button>
-        <button className="primary-button" type="button" disabled={queueBusy || (!queueActions.analyzing && (!queueActions.findKey || queueActions.queue !== JSON.stringify(folders)))} onClick={() => void emit(QUEUE_ACTION, { action: queueActions.analyzing ? 'cancel' : 'findKey', queue: JSON.stringify(folders) })}>
-          <FileAudio2 size={16} aria-hidden="true" /> {queueActions.analyzing ? 'Cancel Key' : 'Find Key'}
-        </button>
-      </div>
       <div className="queue-list">
         {folders.length === 0 ? <div className="queue-empty"><div className="empty-art"><FolderClosed size={23} strokeWidth={1.4} /></div><strong>No beats added</strong><span>Drop MP3/WAV files or FL Studio project folders here.</span></div> : folders.map(beat => <div className="queue-row" key={beat.folder}>
           <div className="queue-file-symbol"><ListMusic size={14} strokeWidth={1.6} /></div>
@@ -207,9 +200,18 @@ export function ProductionTimerPopover() {
         </div>)}
       </div>
       <div className="queue-footer">
-        <button className="primary-button" type="button" disabled={queueBusy || (!queueActions.exporting && (!queueActions.export || queueActions.queue !== JSON.stringify(folders)))} onClick={() => void emit(QUEUE_ACTION, { action: queueActions.exporting ? 'cancel' : 'export', queue: JSON.stringify(folders) })}>
-          <ArrowDownToLine size={16} aria-hidden="true" /> {queueActions.exporting ? 'Cancel' : 'Export'}
-        </button>
+        <QueueFooterActions actions={<>
+          <button type="button" disabled={!queueActions.rename || queueBusy || queueActions.queue !== JSON.stringify(folders)} onClick={() => void emit(QUEUE_ACTION, { action: 'rename', queue: JSON.stringify(folders) })}>
+            <Sparkles size={16} aria-hidden="true" /> Rename
+          </button>
+          <button type="button" disabled={queueBusy || (!queueActions.analyzing && (!queueActions.findKey || queueActions.queue !== JSON.stringify(folders)))} onClick={() => void emit(QUEUE_ACTION, { action: queueActions.analyzing ? 'cancel' : 'findKey', queue: JSON.stringify(folders) })}>
+            <FileAudio2 size={16} aria-hidden="true" /> {queueActions.analyzing ? 'Cancel Key' : 'Find Key'}
+          </button>
+        </>}>
+          <button className="primary-button" type="button" disabled={queueBusy || (!queueActions.exporting && (!queueActions.export || queueActions.queue !== JSON.stringify(folders)))} onClick={() => void emit(QUEUE_ACTION, { action: queueActions.exporting ? 'cancel' : 'export', queue: JSON.stringify(folders) })}>
+            <ArrowDownToLine size={16} aria-hidden="true" /> {queueActions.exporting ? 'Cancel' : 'Export'}
+          </button>
+        </QueueFooterActions>
         {queueBusy && <p role="status">Scanning beats…</p>}
       </div>
       {(queueError || windowError || queueActions.error) && <p className="timer-error" role="alert">{queueError || windowError || queueActions.error}</p>}
