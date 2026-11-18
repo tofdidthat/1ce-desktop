@@ -587,7 +587,7 @@ export default function App() {
                       <ArrowDownToLine size={16} aria-hidden="true" /> {exportBusy ? 'Cancel' : 'Export'}
                     </button>
                   </div>
-                  <p>{usingExamples ? 'Examples for layout review only.' : busy || exportBusy || audioBusy ? 'Processing…' : 'Drop MP3, WAV or project folders here.'}</p>
+                  {(busy || exportBusy || audioBusy) && <p role="status">Processing&#8230;</p>}
                 </div>
               </aside>
             </div>
