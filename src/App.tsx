@@ -4,7 +4,7 @@ import { QueueFooterActions } from './QueueFooterActions';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { emit, listen } from '@tauri-apps/api/event';
 import { confirm, open } from '@tauri-apps/plugin-dialog';
-import { smartRenamePreview } from './smart-rename-preview';
+import { loadSmartRenamePreference, saveSmartRenamePreference, smartRenamePreview } from './smart-rename-preview';
 import { QueueTitle } from './QueueTitle';
 import { DeliveryPanel, DeliveryRecovery, type DeliveryReceipt } from './DeliveryPanel';
 import { ProductionTimerHistory, type TimerSnapshot } from './ProductionTimer';
@@ -92,7 +92,16 @@ export default function App() {
     catch { return false; }
   });
   // Editing previews never writes files; Rename explicitly applies the queue names.
-  const [smartRename, setSmartRename] = useState(false);
+  const [smartRename, setSmartRename] = useState(() => {
+    try { return loadSmartRenamePreference(window.localStorage); }
+    catch { return false; }
+  });
+  const toggleSmartRename = () => {
+    const next = !smartRename;
+    setSmartRename(next);
+    try { saveSmartRenamePreference(window.localStorage, next); }
+    catch { /* Keep the current selection when local storage is unavailable. */ }
+  };
   const [templateMessage, setTemplateMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -516,7 +525,7 @@ export default function App() {
                       <strong>Smart Rename</strong>
                       <p>{smartRename ? 'Review names in the queue, then use Rename.' : 'Preview names for projects and MP3/WAV beats, then rename in place.'}</p>
                     </div>
-                    <button className="stems-switch" type="button" role="switch" aria-label="Smart Rename preview" disabled={busy || exportBusy || audioBusy} aria-checked={smartRename} onClick={() => setSmartRename((current) => !current)}><span /></button>
+                    <button className="stems-switch" type="button" role="switch" aria-label="Smart Rename preview" disabled={busy || exportBusy || audioBusy} aria-checked={smartRename} onClick={toggleSmartRename}><span /></button>
                   </div>
                 </div>
               </section>
@@ -629,7 +638,7 @@ export default function App() {
                 </div>
               </div>
               <div className="setting-row"><div className="setting-icon"><HardDrive size={19} /></div><div className="setting-copy"><strong>FL Studio</strong><span title={exportConfig.executable}>{exportConfig.executable || 'Select your installed FL Studio executable.'}</span></div><button type="button" className="quiet-button" disabled={browserPreview || busy || exportBusy} onClick={() => void chooseExportPath('executable')}>Choose</button></div>
-              <div className="setting-row"><button type="button" className="setting-icon setting-icon-button" aria-label="Open timer history" title="Open timer history" onClick={() => { setError(null); setSection('timer'); }}><Clock3 size={19} /></button><div className="setting-copy"><strong>Production Timer — Show in Windows tray</strong><span>Manual Beat / Loop timer. Closing its compact window keeps the current session available.</span></div><button className="stems-switch" type="button" role="switch" aria-label="Show Production Timer in Windows tray" aria-checked={timerSettings?.enabled || false} disabled={browserPreview || !timerSettings} onClick={() => {
+              <div className="setting-row"><button type="button" className="setting-icon setting-icon-button" aria-label="Open timer history" title="Open timer history" onClick={() => { setError(null); setSection('timer'); }}><Clock3 size={19} /></button><div className="setting-copy"><strong>Production Timer — Show in Windows tray</strong><span>Track Beat, Loop, and Mix sessions. Closing the compact window keeps the current session available.</span></div><button className="stems-switch" type="button" role="switch" aria-label="Show Production Timer in Windows tray" aria-checked={timerSettings?.enabled || false} disabled={browserPreview || !timerSettings} onClick={() => {
                 void invoke<TimerSnapshot>('set_production_timer_enabled', { enabled: !timerSettings?.enabled }).then(setTimerSettings).catch(cause => setError(String(cause)));
               }}><span /></button></div>
               <div className="setting-row"><div className="setting-icon"><HardDrive size={19} /></div><div className="setting-copy"><strong>Render compatibility mode</strong><span>Recommended for FL Studio 24. Its window may appear. Off uses experimental isolated rendering.</span></div><button className="stems-switch" type="button" role="switch" aria-label="Render compatibility mode" aria-checked={exportConfig.compatibilityMode} disabled={browserPreview || busy || exportBusy} onClick={() => {

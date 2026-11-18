@@ -14,8 +14,9 @@ type ExportJob = { folder: string; state: string; uploadReady: boolean; delivery
 type ExportStatus = { jobs: ExportJob[] };
 const processingStates = new Set(['preparing_source', 'rendering', 'validating', 'analyzing', 'preparing_delivery', 'delivering']);
 
-type Kind = 'beat' | 'loop';
-type ActiveTimer = { id: string; kind: Kind; localDate: string; startedAt: number; activeSeconds: number; running: boolean; interrupted: boolean };
+const kindLabels = { beat: 'Beat', loop: 'Loop', mix: 'Mix' } as const;
+type Kind = keyof typeof kindLabels;
+type ActiveTimer = { id: string; kind: Kind | null; pendingFinishAt: number | null; localDate: string; startedAt: number; activeSeconds: number; running: boolean; interrupted: boolean };
 type Session = { id: string; kind: Kind; localDate: string; activeSeconds: number; status: string; source: string; note?: string | null };
 type DayTotal = { date: string; beatSeconds: number; loopSeconds: number };
 export type TimerSnapshot = {
@@ -33,13 +34,16 @@ function useTimerSnapshot(poll = false) {
   const [data, setData] = useState<TimerSnapshot>(empty);
   const [error, setError] = useState('');
   const requestVersion = useRef(0);
+  const actionPending = useRef(false);
+  const [acting, setActing] = useState(false);
   const refresh = async () => {
+    if (actionPending.current) return;
     const version = requestVersion.current;
     try {
       const value = await call<TimerSnapshot>('production_timer_snapshot');
       if (version === requestVersion.current) { setData(value); setError(''); }
     }
-    catch (cause) { setError(String(cause)); }
+    catch (cause) { if (version === requestVersion.current) setError(String(cause)); }
   };
   useEffect(() => {
     void refresh();
@@ -48,18 +52,22 @@ function useTimerSnapshot(poll = false) {
     return () => window.clearInterval(id);
   }, [poll]);
   const act = async (command: string, args?: Record<string, unknown>) => {
+    if (actionPending.current) return;
+    actionPending.current = true;
+    setActing(true);
     const version = ++requestVersion.current;
     try {
       const value = await call<TimerSnapshot>(command, args);
       if (version === requestVersion.current) { setData(value); setError(''); }
     }
     catch (cause) { setError(String(cause)); }
+    finally { actionPending.current = false; setActing(false); }
   };
-  return { data, setData, error, refresh, act };
+  return { data, setData, error, refresh, act, acting };
 }
 
 export function ProductionTimerPopover() {
-  const { data, error, act } = useTimerSnapshot(true);
+  const { data, error, act, acting } = useTimerSnapshot(true);
   const [pinned, setPinned] = useState(true);
   const [windowError, setWindowError] = useState('');
   const [queueMode, setQueueMode] = useState(false);
@@ -70,7 +78,6 @@ export function ProductionTimerPopover() {
       setWindowError('');
     } catch (cause) { setWindowError(String(cause)); }
   };
-  const [kind, setKind] = useState<Kind>('beat');
   const [folders, setFolders] = useState<BeatFolder[]>(() => readBeatQueue());
   const [queueBusy, setQueueBusy] = useState(false);
   const [exportJobs, setExportJobs] = useState<ExportJob[] | null>(null);
@@ -216,17 +223,20 @@ export function ProductionTimerPopover() {
       </div>
       {(queueError || windowError || queueActions.error) && <p className="timer-error" role="alert">{queueError || windowError || queueActions.error}</p>}
     </aside> : <>
-    <div className="timer-kind" role="group" aria-label="Production type">
-      {(['beat', 'loop'] as Kind[]).map(value => <button type="button" key={value} className={(active?.kind || kind) === value ? 'selected' : ''} disabled={!!active} onClick={() => setKind(value)}>{value === 'beat' ? 'Beat' : 'Loop'}</button>)}
+    <div className="timer-controls" role="group" aria-label={active?.pendingFinishAt != null ? 'Production type' : 'Timer controls'}>
+      {active?.pendingFinishAt != null ? (Object.keys(kindLabels) as Kind[]).map(kind =>
+        <button type="button" key={kind} disabled={acting} onClick={() => void act('production_timer_classify', { id: active.id, kind })}>{kindLabels[kind]}</button>
+      ) : <>
+        <button className="timer-primary" type="button" disabled={acting}
+          onClick={() => void act(!active ? 'production_timer_start' : active.running ? 'production_timer_pause' : 'production_timer_resume')}>
+          {!active ? 'Start' : active.running ? 'Pause' : 'Resume'}
+        </button>
+        <button type="button" disabled={acting || !active} onClick={() => active && void act('production_timer_finish', { id: active.id })}>Finish</button>
+      </>}
     </div>
     <section className="timer-clock" aria-live="polite">
-      <span>{active ? active.running ? 'Tracking now' : active.interrupted ? 'Interrupted · paused' : 'Paused' : 'Ready to create'}</span>
+      <span>{active?.pendingFinishAt != null ? 'Choose production type' : active ? active.running ? 'Tracking now' : active.interrupted ? 'Interrupted · paused' : 'Paused' : 'Ready to create'}</span>
       <strong>{time(active?.activeSeconds || 0)}</strong>
-      <div>
-        {!active ? <button className="timer-primary" type="button" onClick={() => void act('production_timer_start', { kind })}>Start</button> :
-          <button className="timer-primary" type="button" onClick={() => void act(active.running ? 'production_timer_pause' : 'production_timer_resume')}>{active.running ? 'Pause' : 'Resume'}</button>}
-        <button type="button" disabled={!active || active.activeSeconds === 0} onClick={() => void act('production_timer_finish')}>Finish</button>
-      </div>
     </section>
     <div className="timer-metrics">
       <section><span>Today average</span><p><i className="metric-dot beat" /><b>{minutes(data.today.beatSeconds / Math.max(1, data.sessions.filter(item => item.localDate === data.today.date && item.kind === 'beat').length))}</b></p><p><i className="metric-dot loop" /><b>{minutes(data.today.loopSeconds / Math.max(1, data.sessions.filter(item => item.localDate === data.today.date && item.kind === 'loop').length))}</b></p></section>
@@ -274,14 +284,14 @@ export function ProductionTimerHistory() {
   };
   const total = (target: Kind) => visible.filter(item => item.kind === target).reduce((sum, item) => sum + item.activeSeconds, 0);
   return <div className="timer-history">
-    <header className="page-heading timer-history-heading"><div><span className="overline">PRODUCTION / TIME</span><h1>Time Tracker</h1><p className="page-description">Beat and loop production records stored locally.</p></div><button type="button" onClick={() => void call('production_timer_show').then(() => setOpenError('')).catch(cause => setOpenError(String(cause)))}><Clock3 size={17} /> Open compact timer</button></header>
+    <header className="page-heading timer-history-heading"><div><span className="overline">PRODUCTION / TIME</span><h1>Time Tracker</h1><p className="page-description">Beat, loop, and mix production records stored locally.</p></div><button type="button" onClick={() => void call('production_timer_show').then(() => setOpenError('')).catch(cause => setOpenError(String(cause)))}><Clock3 size={17} /> Open compact timer</button></header>
     <section className="timer-history-summary">
       <button type="button" aria-label="Previous week" onClick={() => setWeekOffset(value => value - 1)}><ChevronLeft size={18} /></button>
-      <div><strong>{new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(weekStart)} – {new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(weekEnd)}</strong><span>{minutes(total('beat'))} min beat · {minutes(total('loop'))} min loop</span></div>
+      <div><strong>{new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(weekStart)} – {new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(weekEnd)}</strong><span>{minutes(total('beat'))} min beat · {minutes(total('loop'))} min loop · {minutes(total('mix'))} min mix</span></div>
       <button type="button" aria-label="Next week" disabled={weekOffset >= 0} onClick={() => setWeekOffset(value => value + 1)}><ChevronRight size={18} /></button>
     </section>
     <section className="timer-manual-entry" aria-label="Add manual record">
-      <select aria-label="Production type" value={kind} onChange={event => setKind(event.target.value as Kind)}><option value="beat">Beat</option><option value="loop">Loop</option></select>
+      <select aria-label="Production type" value={kind} onChange={event => setKind(event.target.value as Kind)}><option value="beat">Beat</option><option value="loop">Loop</option><option value="mix">Mix</option></select>
       <input aria-label="Date" type="date" value={date} onChange={event => setDate(event.target.value)} />
       <input aria-label="Minutes" type="number" min="1" step="1" value={manualMinutes} onChange={event => setManualMinutes(event.target.value)} />
       <input aria-label="Note" placeholder="Optional note" value={note} onChange={event => setNote(event.target.value)} />
@@ -289,7 +299,7 @@ export function ProductionTimerHistory() {
     </section>
     <section className="timer-history-list" aria-label="Production records">
       {visible.length === 0 ? <p>No records in this week.</p> : visible.map(session => <article key={session.id}>
-        <i className={session.kind} /><div><strong>{session.kind === 'beat' ? 'Beat' : 'Loop'} · {minutes(session.activeSeconds)} min</strong><span>{session.localDate}{session.note ? ` · ${session.note}` : ''} · {session.source}</span></div>
+        <i className={session.kind} /><div><strong>{kindLabels[session.kind]} · {minutes(session.activeSeconds)} min</strong><span>{session.localDate}{session.note ? ` · ${session.note}` : ''} · {session.source}</span></div>
         <button type="button" onClick={() => edit(session)}>Edit</button><button type="button" aria-label="Delete record" onClick={() => void remove(session)}><Trash2 size={15} /></button>
       </article>)}
     </section>

@@ -38,16 +38,18 @@ pub struct ProductionSession {
 #[serde(rename_all = "camelCase")]
 struct ActiveTimer {
     id: String,
-    kind: String,
+    kind: Option<String>,
     local_date: String,
     started_at: i64,
     active_seconds: u64,
     running: bool,
     last_checkpoint: i64,
     interrupted: bool,
+    #[serde(default)]
+    pending_finish_at: Option<i64>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TimerStore {
     enabled: bool,
@@ -131,10 +133,10 @@ fn local_date() -> String {
     Local::now().format("%Y-%m-%d").to_string()
 }
 fn validate_kind(kind: &str) -> Result<(), String> {
-    if matches!(kind, "beat" | "loop") {
+    if matches!(kind, "beat" | "loop" | "mix") {
         Ok(())
     } else {
-        Err("Kind must be beat or loop".into())
+        Err("Kind must be beat, loop or mix".into())
     }
 }
 fn checkpoint_at(store: &mut TimerStore, current: i64) {
@@ -184,10 +186,10 @@ fn snapshot(store: &TimerStore) -> TimerSnapshot {
     }
     if let Some(active) = &store.active {
         if let Some(total) = totals.get_mut(&active.local_date) {
-            if active.kind == "beat" {
+            if active.kind.as_deref() == Some("beat") {
                 total.0 += active.active_seconds;
             }
-            if active.kind == "loop" {
+            if active.kind.as_deref() == Some("loop") {
                 total.1 += active.active_seconds;
             }
         }
@@ -438,7 +440,12 @@ pub fn sync_tray(app: &AppHandle) -> Result<(), String> {
 
 fn session_running(app: &AppHandle) -> bool {
     let state = app.state::<ProductionTimerState>();
-    state.store.lock().is_ok_and(|store| store.active.is_some())
+    state.store.lock().is_ok_and(|store| {
+        store
+            .active
+            .as_ref()
+            .is_some_and(|active| active.pending_finish_at.is_none())
+    })
 }
 
 pub fn should_keep_running(app: &AppHandle) -> bool {
@@ -508,9 +515,7 @@ pub fn set_production_timer_enabled(
 #[tauri::command]
 pub fn production_timer_start(
     state: State<'_, ProductionTimerState>,
-    kind: String,
 ) -> Result<TimerSnapshot, String> {
-    validate_kind(&kind)?;
     let mut store = state.store.lock().map_err(|_| "Timer lock failed")?;
     if store.active.is_some() {
         return Err("Finish the current timer before starting another".into());
@@ -519,13 +524,14 @@ pub fn production_timer_start(
     store.next_id += 1;
     store.active = Some(ActiveTimer {
         id: format!("timer-{}-{}", current, store.next_id),
-        kind,
+        kind: None,
         local_date: local_date(),
         started_at: current,
         active_seconds: 0,
         running: true,
         last_checkpoint: current,
         interrupted: false,
+        pending_finish_at: None,
     });
     state.save_locked(&store)?;
     Ok(snapshot(&store))
@@ -549,26 +555,75 @@ pub fn production_timer_resume(
 ) -> Result<TimerSnapshot, String> {
     let mut store = state.store.lock().map_err(|_| "Timer lock failed")?;
     let active = store.active.as_mut().ok_or("No active timer")?;
-    active.running = true;
-    active.last_checkpoint = now();
-    active.interrupted = false;
+    resume_at(active, now())?;
     state.save_locked(&store)?;
     Ok(snapshot(&store))
+}
+
+fn resume_at(active: &mut ActiveTimer, current: i64) -> Result<(), String> {
+    if active.pending_finish_at.is_some() {
+        return Err("Choose the production type to save this session".into());
+    }
+    active.running = true;
+    active.last_checkpoint = current;
+    active.interrupted = false;
+    Ok(())
 }
 
 #[tauri::command]
 pub fn production_timer_finish(
     state: State<'_, ProductionTimerState>,
+    id: String,
 ) -> Result<TimerSnapshot, String> {
     let mut store = state.store.lock().map_err(|_| "Timer lock failed")?;
-    checkpoint(&mut store);
-    let active = store.active.take().ok_or("No active timer")?;
+    let mut next = store.clone();
+    finish_at(&mut next, &id, now())?;
+    state.save_locked(&next)?;
+    *store = next;
+    Ok(snapshot(&store))
+}
+
+fn finish_at(store: &mut TimerStore, id: &str, current: i64) -> Result<(), String> {
+    checkpoint_at(store, current);
+    let active = store
+        .active
+        .as_mut()
+        .filter(|active| active.id == id)
+        .ok_or("This timer is no longer active")?;
+    active.running = false;
+    active.pending_finish_at.get_or_insert(current);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn production_timer_classify(
+    state: State<'_, ProductionTimerState>,
+    id: String,
+    kind: String,
+) -> Result<TimerSnapshot, String> {
+    let mut store = state.store.lock().map_err(|_| "Timer lock failed")?;
+    let mut next = store.clone();
+    classify(&mut next, &id, kind)?;
+    state.save_locked(&next)?;
+    *store = next;
+    Ok(snapshot(&store))
+}
+
+fn classify(store: &mut TimerStore, id: &str, kind: String) -> Result<(), String> {
+    validate_kind(&kind)?;
+    let finished_at = store
+        .active
+        .as_ref()
+        .filter(|active| active.id == id)
+        .and_then(|active| active.pending_finish_at)
+        .ok_or("This timer is not awaiting a production type")?;
+    let active = store.active.take().expect("pending timer was verified");
     store.sessions.push(ProductionSession {
         id: active.id,
-        kind: active.kind,
+        kind,
         local_date: active.local_date,
         started_at: active.started_at,
-        finished_at: now(),
+        finished_at,
         active_seconds: active.active_seconds,
         status: if active.interrupted {
             "interrupted"
@@ -579,8 +634,7 @@ pub fn production_timer_finish(
         source: "timer".into(),
         note: None,
     });
-    state.save_locked(&store)?;
-    Ok(snapshot(&store))
+    Ok(())
 }
 
 #[tauri::command]
@@ -678,7 +732,11 @@ pub fn production_timer_hide(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn production_timer_set_queue_mode(app: AppHandle, enabled: bool) -> Result<(), String> {
     let window = timer_window(&app)?;
-    let (width, height) = if enabled { (190.0, 320.0) } else { (320.0, 158.0) };
+    let (width, height) = if enabled {
+        (190.0, 320.0)
+    } else {
+        (320.0, 158.0)
+    };
     let position = window.outer_position().map_err(|e| e.to_string())?;
     let size = window.inner_size().map_err(|e| e.to_string())?;
     let anchor = PhysicalPosition::new(
@@ -686,12 +744,22 @@ pub fn production_timer_set_queue_mode(app: AppHandle, enabled: bool) -> Result<
         (position.y as f64 + size.height as f64 / 2.0) as f64,
     );
     let logical_size = LogicalSize::new(width, height);
-    window.set_min_size(None::<LogicalSize<f64>>).map_err(|e| e.to_string())?;
-    window.set_max_size(None::<LogicalSize<f64>>).map_err(|e| e.to_string())?;
+    window
+        .set_min_size(None::<LogicalSize<f64>>)
+        .map_err(|e| e.to_string())?;
+    window
+        .set_max_size(None::<LogicalSize<f64>>)
+        .map_err(|e| e.to_string())?;
     window.set_size(logical_size).map_err(|e| e.to_string())?;
-    window.set_min_size(Some(logical_size)).map_err(|e| e.to_string())?;
-    window.set_max_size(Some(logical_size)).map_err(|e| e.to_string())?;
-    window.set_position(fit_to_monitor(&app, anchor, width, height)).map_err(|e| e.to_string())?;
+    window
+        .set_min_size(Some(logical_size))
+        .map_err(|e| e.to_string())?;
+    window
+        .set_max_size(Some(logical_size))
+        .map_err(|e| e.to_string())?;
+    window
+        .set_position(fit_to_monitor(&app, anchor, width, height))
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -766,17 +834,77 @@ mod tests {
         assert_eq!(week_start(monday + chrono::Duration::days(6)), monday);
     }
     #[test]
+    fn finish_survives_reopen_and_saves_one_mix_with_the_frozen_time() {
+        let mut store = TimerStore {
+            active: Some(ActiveTimer {
+                id: "active".into(),
+                kind: None,
+                local_date: "2026-11-15".into(),
+                started_at: 100,
+                active_seconds: 7,
+                running: true,
+                last_checkpoint: 107,
+                interrupted: false,
+                pending_finish_at: None,
+            }),
+            ..Default::default()
+        };
+        assert!(classify(&mut store, "active", "mix".into()).is_err());
+        finish_at(&mut store, "active", 110).unwrap();
+        assert!(store.sessions.is_empty());
+        let mut reopened: TimerStore =
+            serde_json::from_slice(&serde_json::to_vec(&store).unwrap()).unwrap();
+        checkpoint_at(&mut reopened, 600);
+        finish_at(&mut reopened, "active", 610).unwrap();
+        assert!(resume_at(reopened.active.as_mut().unwrap(), 620).is_err());
+        assert!(classify(&mut reopened, "stale", "beat".into()).is_err());
+        assert!(classify(&mut reopened, "active", "invalid".into()).is_err());
+        classify(&mut reopened, "active", "mix".into()).unwrap();
+        assert!(classify(&mut reopened, "active", "loop".into()).is_err());
+        assert!(reopened.active.is_none());
+        assert_eq!(reopened.sessions.len(), 1);
+        let saved = &reopened.sessions[0];
+        assert_eq!(saved.id, "active");
+        assert_eq!(saved.kind, "mix");
+        assert_eq!(saved.finished_at, 110);
+        assert_eq!(saved.active_seconds, 10);
+    }
+
+    #[test]
+    fn legacy_paused_timer_can_resume_and_keep_its_duration() {
+        let active = serde_json::from_value(serde_json::json!({
+            "id": "legacy", "kind": "loop", "localDate": "2026-11-15",
+            "startedAt": 100, "lastCheckpoint": 130, "activeSeconds": 30,
+            "running": false, "interrupted": true
+        }))
+        .unwrap();
+        let mut store = TimerStore {
+            active: Some(active),
+            ..Default::default()
+        };
+        let active = store.active.as_mut().unwrap();
+        assert_eq!(active.kind.as_deref(), Some("loop"));
+        assert!(active.pending_finish_at.is_none());
+        resume_at(active, 200).unwrap();
+        finish_at(&mut store, "legacy", 203).unwrap();
+        classify(&mut store, "legacy", "loop".into()).unwrap();
+        assert_eq!(store.sessions[0].active_seconds, 33);
+        assert_eq!(store.sessions[0].status, "completed");
+    }
+
+    #[test]
     fn checkpoint_counts_short_runs_and_pauses_after_suspension() {
         let mut store = TimerStore {
             active: Some(ActiveTimer {
                 id: "a".into(),
-                kind: "beat".into(),
+                kind: Some("beat".into()),
                 local_date: "2026-11-15".into(),
                 started_at: 100,
                 active_seconds: 7,
                 running: true,
                 last_checkpoint: 100,
                 interrupted: false,
+                pending_finish_at: None,
             }),
             ..Default::default()
         };
@@ -791,7 +919,3 @@ mod tests {
         assert!(active.interrupted);
     }
 }
-
-
-
-

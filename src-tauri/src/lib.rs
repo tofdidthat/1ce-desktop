@@ -118,6 +118,7 @@ pub fn run() {
             production_timer::production_timer_pause,
             production_timer::production_timer_resume,
             production_timer::production_timer_finish,
+            production_timer::production_timer_classify,
             production_timer::production_timer_add_manual,
             production_timer::production_timer_update,
             production_timer::production_timer_delete,
