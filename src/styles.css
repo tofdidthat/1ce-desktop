@@ -202,8 +202,6 @@
 .beat-queue-panel.is-dragging{outline:2px solid #bba6dd;outline-offset:3px;background:#211d29}
 .queue-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
 .queue-actions .primary-button{padding-inline:6px;gap:4px;white-space:nowrap}
-.queue-add-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:5px}
-.queue-add-actions .quiet-button{font-size:10px;padding:5px 7px}
 .queue-heading-title h2{white-space:nowrap}
 .setup-location-field>div{min-width:0;flex:1}
 .destination-path{overflow-wrap:anywhere}

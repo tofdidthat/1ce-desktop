@@ -166,18 +166,6 @@ export default function App() {
     finally { scanningRef.current = false; setBusy(false); }
   }
 
-  async function addToQueue(directory: boolean) {
-    if (browserPreview || scanningRef.current || renameBatchRef.current || exportRef.current || audioRef.current) return;
-    scanningRef.current = true; setBusy(true); setError(null);
-    let picked: string | string[] | null = null;
-    try {
-      picked = await open({ title: directory ? 'Select beat project folders' : 'Select MP3 or WAV beats', directory, multiple: true,
-        ...(!directory ? { filters: [{ name: 'Beat audio', extensions: ['mp3', 'wav'] }] } : {}) });
-    } catch (cause) { setError(String(cause)); }
-    finally { scanningRef.current = false; setBusy(false); }
-    if (picked) await scanFolders(Array.isArray(picked) ? picked : [picked]);
-  }
-
   useEffect(() => {
     if (browserPreview) return;
     let disposed = false;
@@ -287,7 +275,6 @@ export default function App() {
         // Publish the new identity before rescanning, even if a later scan fails.
         setFolders(updated);
         setManualNames(items => { const next = { ...items }; delete next[beat.folder]; return next; });
-        setRenameMessage(`Renamed audio to ${audioFile}. Audio content and parent folder preserved.`);
         try {
           const scanned = await invoke<BeatFolder[]>('scan_beat_folders', { paths: updated.map(item => item.folder), template: nameTemplate });
           setFolders(scanned); return scanned;
@@ -412,7 +399,7 @@ export default function App() {
         if (contains(payload.position)) void scanFolders(payload.paths);
       } else setDraggingFolders(contains(payload.position));
     }).then((unlisten) => { if (disposed) unlisten(); else stop = unlisten; })
-      .catch(() => { if (!disposed) setError('Drag and drop is unavailable. Use Add folders.'); });
+      .catch(() => { if (!disposed) setError('Drag and drop is unavailable.'); });
     return () => { disposed = true; stop?.(); setDraggingFolders(false); };
   }, [section, folders, nameTemplate]);
 
@@ -547,7 +534,6 @@ export default function App() {
                   <div className="queue-heading-status">
                     <div className="queue-ready-count" aria-label={`${exported} of ${displayedFolders.length} projects finalized in this batch`}><strong>{exported}</strong><span> / {displayedFolders.length} finalized</span></div>
                     {browserPreview && <button type="button" className="quiet-button" onClick={() => setShowExamples((current) => !current)}>{showExamples ? 'Hide examples' : 'Show examples'}</button>}
-                    <div className="queue-add-actions"><button type="button" className="quiet-button" disabled={browserPreview || busy || exportBusy || audioBusy} onClick={() => void addToQueue(false)}>Add MP3 / WAV</button><button type="button" className="quiet-button" disabled={browserPreview || busy || exportBusy || audioBusy} onClick={() => void addToQueue(true)}>Add folders</button></div>
                   </div>
                 </div>
                 {usingExamples && <div className="queue-preview-notice"><span className="preview-mark" /> Preview data, not local files</div>}
