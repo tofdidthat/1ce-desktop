@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generatedTitle, latestTracks, matchedGroup, metadataOnly, selectedAudio } from '../src/beat-review-model.ts';
+import { generatedTitle, latestTracks, matchedGroup, metadataOnly, reviewAudioBlob, selectedAudio } from '../src/beat-review-model.ts';
 
 const track = (id, group, name, created, path = name) => ({ id, group, name, created, path, modified: 0, parentId: null });
 const catalog = (...tracks) => ({ tracks, folders: [] });
@@ -33,4 +33,13 @@ test('does not guess a master when multiple equally plausible local mixes exist'
   assert.equal(selectedAudio(local), '');
   assert.equal(selectedAudio({ ...local, audioFiles: ['Dawn.wav', 'alternate.mp3'] }), 'Dawn.wav');
   assert.equal(selectedAudio({ ...local, audioFiles: ['mix.mp3'] }), 'mix.mp3');
+});
+
+test('builds the same playable WAV blob from binary IPC and the array fallback', async () => {
+  const wave = Uint8Array.from([82, 73, 70, 70, 0, 0, 0, 0, 87, 65, 86, 69]);
+  for (const raw of [wave.buffer, wave, Array.from(wave)]) {
+    const blob = reviewAudioBlob(raw);
+    assert.equal(blob.type, 'audio/wav');
+    assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), wave);
+  }
 });

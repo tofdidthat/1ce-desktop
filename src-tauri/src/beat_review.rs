@@ -95,6 +95,29 @@ pub fn inspect_review_beat(path: String) -> Result<LocalBeat, String> {
     })
 }
 
+#[tauri::command]
+pub fn preview_review_key(
+    title: String,
+    flp_bpm: Option<f64>,
+    detected_key: String,
+    template: String,
+) -> Result<naming::NamePreview, String> {
+    let existing_key = naming::title_key(&title).map(|(root, mode)| match mode.as_deref() {
+        Some("minor") => format!("{root}m"),
+        Some("major") => format!("{root}maj"),
+        _ => root,
+    });
+    if !template.contains("{key}") {
+        return Err("Add {key} to the naming template before inserting this estimate".into());
+    }
+    naming::confirmed_title(
+        &title,
+        flp_bpm,
+        existing_key.as_deref().unwrap_or(&detected_key),
+        &template,
+    )
+}
+
 fn file_name(path: &Path) -> Result<&str, String> {
     path.file_name()
         .and_then(|s| s.to_str())
@@ -605,4 +628,38 @@ pub async fn apply_beat_review(
         }
     }
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepted_key_keeps_the_scale_mode_and_prefers_a_key_already_in_the_title() {
+        let key_name = |title: &str| {
+            preview_review_key(
+                title.to_owned(),
+                Some(137.5),
+                "Cmaj".into(),
+                naming::DEFAULT_TEMPLATE.into(),
+            )
+            .unwrap()
+            .proposed
+        };
+        assert_eq!(key_name("Dawn"), "Dawn 137.5 Cmaj");
+        assert_eq!(key_name("Dawn 137.5 F#m"), "Dawn 137.5 F#m");
+    }
+
+    #[test]
+    fn reserves_the_same_audio_only_once_per_destination() {
+        let dir = std::env::temp_dir().join(format!("onece-review-{}", rename::id()));
+        let path = claim_upload(&dir, "project", Some("folder"), b"test bytes").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap().trim(), "pending");
+        assert!(claim_upload(&dir, "project", Some("folder"), b"test bytes").is_err());
+        let other = claim_upload(&dir, "project", None, b"test bytes").unwrap();
+        assert_ne!(path, other);
+        fs::remove_file(path).unwrap();
+        fs::remove_file(other).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 }

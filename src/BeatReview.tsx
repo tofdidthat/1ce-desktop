@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { confirm } from '@tauri-apps/plugin-dialog';
 import { AudioLines, FileMusic, FolderOpen, RefreshCw } from 'lucide-react';
 import { reviewedKey, type KeyAnalysis } from './audio-queue';
-import { audioStem, generatedTitle, latestTracks, matchedGroup, metadataOnly, readReviewPreference, reviewTitleKey, selectedAudio, writeReviewPreference, type Catalog, type Local, type Operation, type Outcome, type Preview, type Project } from './beat-review-model';
+import { audioStem, generatedTitle, latestTracks, matchedGroup, metadataOnly, readReviewPreference, reviewAudioBlob, reviewTitleKey, selectedAudio, writeReviewPreference, type Catalog, type Local, type Operation, type Outcome, type Preview, type Project } from './beat-review-model';
 import type { BeatFolder } from './beat-queue-state';
 import './beat-review.css';
 
@@ -56,7 +56,7 @@ function ReviewPlayer({ label, item, load }: { label: string; item: string; load
     try {
       const raw = await load();
       if (!mounted.current) return;
-      resource.current = URL.createObjectURL(new Blob([raw]));
+      resource.current = URL.createObjectURL(reviewAudioBlob(raw));
       setSrc(resource.current);
       setStatus('');
     } catch (cause) { if (mounted.current) setStatus(String(cause)); }
@@ -233,9 +233,11 @@ export function BeatReview({ beat, beatId, existingNames, initialName, smartRena
   async function applyKey() {
     const value = analysis && reviewedKey(analysis);
     if (!value || locked) return;
+    const exact = currentRevision.current;
     try {
       const base = name.trim() || source;
-      const result = await invoke<{ proposed: string }>('preview_beat_name', { title: base, flpBpm: local?.bpm ?? null, detectedKey: value, template });
+      const result = await invoke<{ proposed: string }>('preview_review_key', { title: base, flpBpm: local?.bpm ?? null, detectedKey: value, template });
+      if (exact !== currentRevision.current) return;
       setDraftTouched(true);
       setName(result.proposed);
       setAnalysis(null);

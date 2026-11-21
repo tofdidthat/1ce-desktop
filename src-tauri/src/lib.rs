@@ -106,6 +106,7 @@ pub fn run() {
             get_app_status,
             scanner::scan_beat_folders,
             beat_review::inspect_review_beat,
+            beat_review::preview_review_key,
             beat_review::prepare_beat_review,
             beat_review::apply_beat_review,
             beat_review::play_review_audio,

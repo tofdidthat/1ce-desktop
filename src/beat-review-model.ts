@@ -87,3 +87,20 @@ export function selectedAudio(local: Local): string {
   const matching = local.audioFiles.filter(file => audioStem(file).toLowerCase() === stem);
   return matching.length === 1 ? matching[0] : '';
 }
+
+export function reviewAudioBlob(raw: unknown): Blob {
+  const bytes = raw instanceof ArrayBuffer ? new Uint8Array(raw)
+    : ArrayBuffer.isView(raw) ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+    : Array.isArray(raw) ? Uint8Array.from(raw) : null;
+  if (!bytes?.length) throw new Error('The review player received no audio bytes.');
+  const header = String.fromCharCode(...bytes.subarray(0, 12));
+  const type = header.startsWith('RIFF') && header.slice(8) === 'WAVE' ? 'audio/wav'
+    : header.startsWith('ID3') || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0) ? 'audio/mpeg'
+    : header.startsWith('fLaC') ? 'audio/flac'
+    : header.startsWith('OggS') ? 'audio/ogg'
+    : header.slice(4, 8) === 'ftyp' ? 'audio/mp4' : 'application/octet-stream';
+  // Tauri can deliver raw IPC as a number array when its binary channel falls back.
+  const data = bytes.buffer instanceof ArrayBuffer ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+    : new Uint8Array(bytes).buffer;
+  return new Blob([data], { type });
+}
