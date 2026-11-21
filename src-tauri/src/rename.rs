@@ -29,6 +29,8 @@ pub struct Plan {
     new_folder: PathBuf,
     old_file: String,
     new_file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    audio: Option<(String, String)>,
     #[serde(skip)]
     entries: Vec<Entry>,
 }
@@ -40,7 +42,7 @@ struct Record {
     entries: Vec<Entry>,
 }
 
-fn id() -> String {
+pub(crate) fn id() -> String {
     format!(
         "{}-{}",
         std::process::id(),
@@ -51,7 +53,7 @@ fn id() -> String {
     )
 }
 
-fn regular(path: &Path) -> Result<fs::Metadata, String> {
+pub(crate) fn regular(path: &Path) -> Result<fs::Metadata, String> {
     let meta = fs::symlink_metadata(path)
         .map_err(|e| format!("Cannot inspect {}: {e}", path.display()))?;
     #[cfg(windows)]
@@ -69,7 +71,7 @@ fn regular(path: &Path) -> Result<fs::Metadata, String> {
     Ok(meta)
 }
 
-fn checked_folder(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn checked_folder(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() || path.parent().is_none() {
         return Err("Select an absolute project folder".into());
     }
@@ -130,7 +132,7 @@ fn snapshot(folder: &Path) -> Result<Vec<Entry>, String> {
     Ok(entries)
 }
 
-fn absent(path: &Path) -> Result<(), String> {
+pub(crate) fn absent(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         _ => Err(format!(
@@ -147,7 +149,7 @@ fn prepare(
     proposed: &str,
     template: &str,
 ) -> Result<Plan, String> {
-    prepare_name(folder, expected_file, proposed, template, false)
+    prepare_name(folder, expected_file, proposed, template, false, None)
 }
 
 fn prepare_name(
@@ -156,6 +158,7 @@ fn prepare_name(
     proposed: &str,
     template: &str,
     manual: bool,
+    audio_file: Option<&str>,
 ) -> Result<Plan, String> {
     valid_name(proposed)?;
     let old_folder = checked_folder(Path::new(folder))?;
@@ -173,8 +176,32 @@ fn prepare_name(
         .ok_or("Cannot rename a root folder")?
         .join(proposed);
     let new_file = format!("{proposed}.flp");
-    if old_folder == new_folder && expected_file == new_file {
-        return Err("Folder and FLP already have this name".into());
+    let entries = snapshot(&old_folder)?;
+    let audio = if let Some(file) = audio_file {
+        let ext = Path::new(file)
+            .extension()
+            .and_then(|value| value.to_str())
+            .filter(|ext| ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("mp3"))
+            .ok_or("Select a WAV or MP3 from the project folder")?;
+        if !entries
+            .iter()
+            .any(|entry| entry.name == file && !entry.directory)
+        {
+            return Err("The selected project audio changed. Review it again.".into());
+        }
+        let new_audio = format!("{proposed}.{ext}");
+        if file != new_audio {
+            absent(&old_folder.join(&new_audio))?;
+        }
+        Some((file.to_owned(), new_audio))
+    } else {
+        None
+    };
+    if old_folder == new_folder
+        && expected_file == new_file
+        && audio.as_ref().is_none_or(|(old, new)| old == new)
+    {
+        return Err("Local files already have this name".into());
     }
     if old_folder != new_folder {
         absent(&new_folder)?;
@@ -184,12 +211,31 @@ fn prepare_name(
     }
     Ok(Plan {
         id: id(),
-        entries: snapshot(&old_folder)?,
+        entries,
         old_folder,
         new_folder,
         old_file: expected_file.into(),
         new_file,
+        audio,
     })
+}
+
+impl Plan {
+    fn file_moves(&self) -> impl Iterator<Item = (&str, &str)> {
+        std::iter::once((self.old_file.as_str(), self.new_file.as_str()))
+            .chain(
+                self.audio
+                    .iter()
+                    .map(|(old, new)| (old.as_str(), new.as_str())),
+            )
+            .filter(|(old, new)| old != new)
+    }
+
+    pub(crate) fn reviewed_audio_path(&self) -> Option<PathBuf> {
+        self.audio
+            .as_ref()
+            .map(|(_, new)| self.new_folder.join(new))
+    }
 }
 
 #[cfg(windows)]
@@ -230,8 +276,8 @@ fn execute(plan: &Plan, logs: &Path) -> Result<String, String> {
     if plan.old_folder != plan.new_folder {
         absent(&plan.new_folder)?;
     }
-    if plan.old_file != plan.new_file {
-        absent(&plan.old_folder.join(&plan.new_file))?;
+    for (_, new) in plan.file_moves() {
+        absent(&plan.old_folder.join(new))?;
     }
     fs::create_dir_all(logs).map_err(|e| e.to_string())?;
     let log = logs.join(format!("{}.jsonl", plan.id));
@@ -257,18 +303,12 @@ fn execute(plan: &Plan, logs: &Path) -> Result<String, String> {
             return Err(format!("Folder could not be renamed: {error}. Close FL Studio or other apps using it and review again."));
         }
     }
-    if plan.old_file != plan.new_file {
-        if let Err(error) = move_no_replace(
-            &plan.new_folder.join(&plan.old_file),
-            &plan.new_folder.join(&plan.new_file),
-        ) {
-            let rollback = plan.old_folder == plan.new_folder
-                || move_no_replace(&plan.new_folder, &plan.old_folder).is_ok();
-            if rollback {
-                let _ = mark(&log, "rolled-back");
-            }
+    for (old, new) in plan.file_moves() {
+        if let Err(error) = move_no_replace(&plan.new_folder.join(old), &plan.new_folder.join(new))
+        {
+            let rollback = recover(plan, &log).is_ok();
             return Err(format!(
-                "FLP rename failed: {error}. {} Recovery record: {}",
+                "File rename failed: {error}. {} Recovery record: {}",
                 if rollback {
                     "Original names restored."
                 } else {
@@ -316,18 +356,26 @@ fn recover(plan: &Plan, log: &Path) -> Result<String, String> {
     };
     checked_folder(folder)?;
     let actual = snapshot(folder)?;
-    let mut renamed = plan.entries.clone();
-    for entry in &mut renamed {
-        if entry.name == plan.old_file {
-            entry.name = plan.new_file.clone();
+    let mut expected = plan.entries.clone();
+    let mut applied = Vec::new();
+    for (old, new) in plan.file_moves() {
+        if actual == expected {
+            break;
         }
+        let entry = expected
+            .iter_mut()
+            .find(|entry| entry.name == old)
+            .ok_or("Rename journal has no original file")?;
+        entry.name = new.to_owned();
+        expected.sort_by(|a, b| a.name.cmp(&b.name));
+        applied.push((old, new));
     }
-    renamed.sort_by(|a, b| a.name.cmp(&b.name));
-    if actual == renamed && plan.old_file != plan.new_file {
-        absent(&folder.join(&plan.old_file))?;
-        move_no_replace(&folder.join(&plan.new_file), &folder.join(&plan.old_file))?;
-    } else if actual != plan.entries {
+    if actual != expected {
         return Err("Files changed since the interrupted rename. Automatic recovery refused; retain the recovery record and review the folder manually.".into());
+    }
+    for (old, new) in applied.into_iter().rev() {
+        absent(&folder.join(old))?;
+        move_no_replace(&folder.join(new), &folder.join(old))?;
     }
     if folder != &plan.old_folder {
         absent(&plan.old_folder)?;
@@ -365,10 +413,41 @@ pub fn prepare_smart_rename(
         &proposed,
         &template,
         manual.unwrap_or(false),
+        None,
     )?;
     plans.clear(); // Only one outstanding review; no unbounded token accumulation.
     plans.insert(plan.id.clone(), plan.clone());
     Ok(plan)
+}
+
+pub(crate) fn prepare_project_review(
+    folder: &str,
+    flp: &str,
+    title: &str,
+    audio: Option<&str>,
+) -> Result<Plan, String> {
+    prepare_name(
+        folder,
+        flp,
+        title,
+        crate::naming::DEFAULT_TEMPLATE,
+        true,
+        audio,
+    )
+}
+
+pub(crate) fn execute_project_review(
+    app: &tauri::AppHandle,
+    plan: &Plan,
+) -> Result<String, String> {
+    let _reservation = crate::audio_queue::reserve()?;
+    let state = app.state::<RenameState>();
+    let _guard = state.0.lock().map_err(|e| e.to_string())?;
+    let dir = logs(app)?;
+    if !pending(&dir)?.is_empty() {
+        return Err("Recover the interrupted rename first".into());
+    }
+    execute(plan, &dir)
 }
 
 #[tauri::command]
@@ -437,6 +516,7 @@ mod tests {
                 new_folder: self.0.join("Beat 140"),
                 old_file: "selected.flp".into(),
                 new_file: "Beat 140.flp".into(),
+                audio: None,
             }
         }
         fn log(&self, plan: &Plan) -> PathBuf {
@@ -601,7 +681,8 @@ mod tests {
             "selected.flp",
             "Custom title 136 @test",
             "{name}",
-            false
+            false,
+            None,
         )
         .is_err());
         assert!(prepare_name(
@@ -609,16 +690,18 @@ mod tests {
             "older.flp",
             "Custom title 136 @test",
             "{name}",
-            true
+            true,
+            None,
         )
         .is_err());
-        assert!(prepare_name(source, "selected.flp", "../escape", "{name}", true).is_err());
+        assert!(prepare_name(source, "selected.flp", "../escape", "{name}", true, None).is_err());
         let plan = prepare_name(
             source,
             "selected.flp",
             "Custom title 136 @test",
             "{name}",
             true,
+            None,
         )
         .unwrap();
         execute(&plan, &f.0.join("logs")).unwrap();
@@ -627,5 +710,40 @@ mod tests {
             b"selected FLP bytes"
         );
         assert!(plan.new_folder.join("older.flp").exists());
+    }
+
+    #[test]
+    fn restores_reviewed_flp_and_audio_after_each_interrupted_move() {
+        for step in 0..=3 {
+            let fixture = Fixture::new();
+            let mut plan = fixture.plan();
+            let old = "rough.wav";
+            let new = "Beat 140.wav";
+            fs::write(plan.old_folder.join(old), b"original audio").unwrap();
+            plan.audio = Some((old.into(), new.into()));
+            plan.entries = snapshot(&plan.old_folder).unwrap();
+            let log = fixture.log(&plan);
+            if step >= 1 {
+                move_no_replace(&plan.old_folder, &plan.new_folder).unwrap();
+            }
+            if step >= 2 {
+                move_no_replace(
+                    &plan.new_folder.join(&plan.old_file),
+                    &plan.new_folder.join(&plan.new_file),
+                )
+                .unwrap();
+            }
+            if step >= 3 {
+                move_no_replace(&plan.new_folder.join(old), &plan.new_folder.join(new)).unwrap();
+            }
+            recover(&plan, &log).unwrap();
+            assert_eq!(
+                fs::read(plan.old_folder.join(old)).unwrap(),
+                b"original audio"
+            );
+            assert!(plan.old_folder.join(&plan.old_file).exists());
+            let logs = log.parent().unwrap();
+            assert!(pending(logs).unwrap().is_empty());
+        }
     }
 }

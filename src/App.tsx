@@ -6,6 +6,8 @@ import { emit, listen } from '@tauri-apps/api/event';
 import { confirm, open } from '@tauri-apps/plugin-dialog';
 import { loadSmartRenamePreference, saveSmartRenamePreference, smartRenamePreview } from './smart-rename-preview';
 import { QueueTitle } from './QueueTitle';
+import { BeatReview } from './BeatReview';
+import { readReviewPreference, writeReviewPreference, type Outcome } from './beat-review-model';
 import { DeliveryPanel, DeliveryRecovery, type DeliveryReceipt } from './DeliveryPanel';
 import { ProductionTimerHistory, type TimerSnapshot } from './ProductionTimer';
 import { BEAT_QUEUE_EVENT, QUEUE_ACTION, QUEUE_ACTION_STATE, analyzableBeat, exportableBeat, isAudioBeat, receiveBeatQueue, mergeQueuePaths, canRunQueueAction, publishBeatQueue, readBeatQueue, type BeatFolder, type BeatQueueUpdate } from './beat-queue-state';
@@ -72,6 +74,8 @@ function NavItem({ label, Icon, active, onClick }: {
 export default function App() {
   const [section, setSection] = useState<Section>('organize');
   const [folders, setFolders] = useState<BeatFolder[]>(() => readBeatQueue());
+  const [selectedPath, setSelectedPath] = useState(() => readReviewPreference('selectedPath', ''));
+  const [reviewIds, setReviewIds] = useState(() => readReviewPreference<Record<string, string>>('identities', {}));
   const [manualNames, setManualNames] = useState<Record<string, string>>({});
   const renameName = (beat: BeatFolder) => manualNames[beat.folder] || (smartRename ? beat.namePreview : null);
   const [showExamples, setShowExamples] = useState(browserPreview);
@@ -294,6 +298,7 @@ export default function App() {
         folder: beat.folder, expectedFile: beat.projectFile, proposed, template: nameTemplate, manual: !!manualNames[beat.folder],
       });
       const newFolder = await invoke<string>('execute_smart_rename', { id: plan.id });
+      preserveReviewIdentity(beat.folder, newFolder);
       // Retain the new path even if the follow-up scanner fails.
       setFolders(items => items.map(item => item.folder === beat.folder ? { ...item, folder: newFolder, folderName: proposed, projectFile: plan.newFile } : item));
       setManualNames(items => { const next = { ...items }; delete next[beat.folder]; next[newFolder] = proposed; return next; });
@@ -360,6 +365,60 @@ export default function App() {
 
   const usingExamples = browserPreview && showExamples && folders.length === 0;
   const displayedFolders = usingExamples ? sampleFolders : folders;
+  const activeBeat = displayedFolders.find(beat => beat.folder === selectedPath) ?? displayedFolders[0];
+  const existingNames = useMemo(() => displayedFolders.map(beat => beat.folderName), [displayedFolders]);
+  const activePath = activeBeat?.folder;
+
+  useEffect(() => {
+    if (!activePath) return;
+    writeReviewPreference('selectedPath', activePath);
+    setSelectedPath(activePath);
+    if (reviewIds[activePath]) return;
+    const next = { ...reviewIds, [activePath]: crypto.randomUUID() };
+    setReviewIds(next);
+    writeReviewPreference('identities', next);
+  }, [activePath, reviewIds]);
+
+  function preserveReviewIdentity(oldPath: string, newPath: string) {
+    setSelectedPath(current => current === oldPath ? newPath : current);
+    setReviewIds(current => {
+      if (oldPath === newPath || !current[oldPath]) return current;
+      const next = { ...current, [newPath]: current[oldPath] };
+      delete next[oldPath];
+      writeReviewPreference('identities', next);
+      return next;
+    });
+  }
+
+  async function reviewRenamed(oldBeat: BeatFolder, outcome: Outcome, title: string) {
+    const newPath = outcome.newPath!;
+    const withinOldFolder = (path: string) => path.slice(0, oldBeat.folder.length).toLowerCase() === oldBeat.folder.toLowerCase()
+      && /^[\\/]/.test(path.slice(oldBeat.folder.length));
+    const updated = folders.map(item => {
+      if (item.folder === oldBeat.folder) {
+        preserveReviewIdentity(item.folder, newPath);
+        return { ...item, folder: newPath, folderName: title, namePreview: title,
+          audioFile: item.kind === 'audio' ? newPath.split(/[\\/]/).at(-1) : item.audioFile,
+          projectFile: outcome.newFile };
+      }
+      if (oldBeat.kind === 'audio' || !withinOldFolder(item.folder)) return item;
+      const replaced = outcome.oldAudio?.toLowerCase() === item.folder.toLowerCase() && outcome.newAudio;
+      const path = replaced || newPath + item.folder.slice(oldBeat.folder.length);
+      preserveReviewIdentity(item.folder, path);
+      return { ...item, folder: path, audioFile: path.split(/[\\/]/).at(-1), folderName: replaced ? title : item.folderName };
+    });
+    setFolders(updated);
+    setManualNames(current => {
+      const next = { ...current };
+      for (const [index, beat] of folders.entries()) {
+        if (beat.folder !== updated[index].folder) delete next[beat.folder];
+      }
+      delete next[oldBeat.folder];
+      return next;
+    });
+    try { setFolders(await invoke<BeatFolder[]>('scan_beat_folders', { paths: updated.map(item => item.folder), template: nameTemplate })); }
+    catch (cause) { setError(`Renamed successfully; rescan failed: ${String(cause)}`); }
+  }
   const exported = useMemo(() => displayedFolders.filter(item => exportJobs.some(job => job.folder === item.folder && job.uploadReady && !!job.delivery)).length, [displayedFolders, exportJobs]);
 
   useEffect(() => {
@@ -490,15 +549,19 @@ export default function App() {
               <button type="button" disabled={busy || exportBusy || audioBusy} onClick={() => void recoverRename(plan)}>Recover rename</button>
             </div>)}
 
-            <div className="workspace-layout workspace-layout-inverted">
-              <section className="export-settings-panel" aria-labelledby="export-setup-heading">
-                <div className="setup-heading">
-                  <div>
-                    <span className="panel-overline">EXPORT CONFIGURATION</span>
-                    <h2 id="export-setup-heading">Export setup</h2>
-                    <p>Everything in one place before the batch starts.</p>
-                  </div>
-                </div>
+            <div className="workspace-layout workspace-layout-inverted review-workspace">
+              <div className="beat-review-column">
+              {activeBeat && reviewIds[activeBeat.folder] ? <BeatReview key={activeBeat.folder}
+                beat={activeBeat} beatId={reviewIds[activeBeat.folder]} existingNames={existingNames}
+                initialName={manualNames[activeBeat.folder] || activeBeat.folderName}
+                smartRename={smartRename} toggleSmartRename={toggleSmartRename} template={nameTemplate}
+                browserPreview={browserPreview} busy={busy || exportBusy || audioBusy} setBusy={deliveryBusy}
+                onRenamed={(outcome, title) => reviewRenamed(activeBeat, outcome, title)} onRecovery={loadRecoveries} />
+                : <section className="beat-review-panel" aria-labelledby="beat-review-heading">
+                  <h2 id="beat-review-heading">Beat Review</h2><p>Add a beat to the queue to compare versions and review its name.</p>
+                </section>}
+              <details className="export-settings-panel review-export-setup">
+                <summary>Export setup</summary>
                 <div className="setup-fields">
                   <div className="setup-field">
                     <div className="setup-field-heading">
@@ -520,15 +583,16 @@ export default function App() {
                     </div>
                     <button className="stems-switch" type="button" role="switch" disabled={exportBusy} aria-label="Include stems in export preferences" aria-checked={includeStems} onClick={() => setIncludeStems((current) => !current)}><span /></button>
                   </div>
-                  <div className="setup-field setup-stems-field">
+                  {!activeBeat && <div className="setup-field setup-stems-field">
                     <div>
                       <strong>Smart Rename</strong>
                       <p>{smartRename ? 'Review names in the queue, then use Rename.' : 'Preview names for projects and MP3/WAV beats, then rename in place.'}</p>
                     </div>
                     <button className="stems-switch" type="button" role="switch" aria-label="Smart Rename preview" disabled={busy || exportBusy || audioBusy} aria-checked={smartRename} onClick={toggleSmartRename}><span /></button>
-                  </div>
+                  </div>}
                 </div>
-              </section>
+              </details>
+              </div>
 
               <aside ref={queuePanelRef} className={`beat-queue-panel${draggingFolders ? ' is-dragging' : ''}`} aria-labelledby="beat-queue-heading">
                 <div className="queue-heading">
@@ -550,8 +614,10 @@ export default function App() {
                       <span>Drop MP3/WAV files or FL Studio project folders here.</span>
                     </div>
                   ) : displayedFolders.map((beat, index) => (
-                    <div className="queue-row" key={beat.folder}>
-                      <div className="queue-file-symbol"><FileAudio2 size={16} strokeWidth={1.6} /></div>
+                    <div className={`queue-row${activePath === beat.folder ? ' is-selected' : ''}`} key={beat.folder}>
+                      <button type="button" className="queue-file-symbol queue-review-select" aria-label={`Review ${beat.folderName}`}
+                        aria-pressed={activePath === beat.folder} title="Review beat" disabled={busy}
+                        onClick={() => setSelectedPath(beat.folder)}><FileAudio2 size={16} strokeWidth={1.6} /></button>
                       <div className="queue-item-content">
                         <div className="queue-item-top">
                           <QueueTitle value={exportJobs.find(job => job.folder === beat.folder)?.delivery?.finalName || manualNames[beat.folder] || (smartRename && (isAudioBeat(beat) ? beat.namePreview : smartRenamePreview(true, beat.projectFile, beat.namePreview))) || beat.displayName || beat.folderName}
@@ -645,7 +711,7 @@ export default function App() {
                 void invoke<ExportConfig>('save_export_config', { config: { ...exportConfig, compatibilityMode: !exportConfig.compatibilityMode } }).then(setExportConfig).catch(cause => setError(String(cause)));
               }}><span /></button></div>
               <div className="setting-row"><div className="setting-icon"><FolderClosed size={19} /></div><div className="setting-copy"><strong>Delivery recovery</strong><span>Verify or resume an export from its private recovery records. Music destinations remain unchanged.</span><DeliveryRecovery disabled={browserPreview || busy || exportBusy} onBusy={deliveryBusy} defaultPath={exportConfig.stemsFolder} /></div></div>
-              <div className="setting-row"><div className="setting-icon"><CircleHelp size={19} /></div><div className="setting-copy"><strong>About 1CE Desktop</strong><span>{status?.version || '0.2.0-alpha.1'} · Windows-first · Local by design</span></div><span className="setting-state">Alpha</span></div>
+              <div className="setting-row"><div className="setting-icon"><CircleHelp size={19} /></div><div className="setting-copy"><strong>About 1CE Desktop</strong><span>{status?.version || '0.2.0-alpha.2'} · Windows-first · Local by design</span></div><span className="setting-state">Alpha</span></div>
             </section>
             {error && <div className="error-banner" role="alert">{error}</div>}
           </div>

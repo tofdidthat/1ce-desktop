@@ -1,4 +1,5 @@
 mod audio_queue;
+mod beat_review;
 mod flp_metadata;
 mod key;
 mod naming;
@@ -6,6 +7,7 @@ mod production_timer;
 mod rename;
 mod render;
 mod scanner;
+mod samply;
 mod task_overlay;
 
 use serde::Serialize;
@@ -61,6 +63,7 @@ pub fn run() {
 
     builder
         .manage(audio_queue::AudioState::default())
+        .manage(beat_review::ReviewState::default())
         .manage(rename::RenameState::default())
         .manage(render::ExportState::default())
         .manage(render::finalize::DeliveryState::default())
@@ -102,6 +105,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_app_status,
             scanner::scan_beat_folders,
+            beat_review::inspect_review_beat,
+            beat_review::prepare_beat_review,
+            beat_review::apply_beat_review,
+            beat_review::play_review_audio,
+            samply::samply_projects,
+            samply::samply_catalog,
+            samply::play_samply_audio,
             audio_queue::start_audio_analysis,
             audio_queue::audio_analysis_status,
             audio_queue::cancel_audio_analysis,

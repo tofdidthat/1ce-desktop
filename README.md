@@ -2,7 +2,14 @@
 
 Windows-first local workflow for FL Studio producers, built with Tauri 2, Rust, React and TypeScript.
 
-**Version: 0.2.0-alpha.1.** Local export and organization work; musical key detection is experimental. This is not a release-ready installer. Upload, licensing and automatic updates are not connected.
+**Version: 0.2.0-alpha.2.** Local organization, beat review, and export are available. Musical key detection is experimental. Samply requires its own connection. 1CE Library, licensing, and automatic updates are pending.
+
+## Beat Review
+
+- Select a beat in the Organize queue. Beat Review remembers the prior selection and compares local WAV/MP3 audio with the newest version in a matching Samply stack. Choose the local audio and Samply track when there is more than one possible match.
+- Smart Rename keeps the name editable. It can use the selected FLP's tempo and suggest an unused English title when the filename contains only metadata. Find Key analyzes the selected local audio and adds the estimate only if you choose it.
+- Confirm one operation at a time. Local rename affects the selected FLP and audio in the project folder, or the standalone audio file. Samply rename changes the selected version's display title. Sending requires local audio and a project or folder without a matching beat.
+- Set a dedicated Samply API token in the Desktop process environment as `SAMPLY_API_TOKEN` before launch. It is used by native requests to the Samply API. The review panel running on port 8765 is independent. Players and upload support WAV and MP3 up to 96 MiB. If a send cannot be confirmed, check Samply before attempting to send the same audio again.
 
 ## Current workflow
 
@@ -56,7 +63,7 @@ Real FL tests are ignored by default and require explicit disposable fixtures. N
 - Key estimates are uncalibrated. SPENDALL is reported by the user as D# minor; the detector previously returned A# major and currently remains inconclusive on that retained export. Do not treat estimates as certified musical truth.
 - FL/plugin compatibility, listening acceptance, power loss, cross-drive behavior and real-project sample references need broader validation.
 - Selected queue folders/jobs are not a persistent library. Internal journals support delivery recovery, not automatic restoration of the entire UI queue.
-- No network upload or social publishing is performed. The website/API will own downstream publishing.
+- The Organize review can send explicitly selected audio to Samply. The separate Upload tab and downstream publishing through 1CE remain pending.
 - Local development changes are not automatically a GitHub release or distributed installer.
 
 ## Documentation
