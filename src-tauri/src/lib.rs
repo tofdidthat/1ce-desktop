@@ -1,5 +1,7 @@
 mod audio_queue;
 mod beat_review;
+mod desktop_upload;
+mod explorer;
 mod flp_metadata;
 mod key;
 mod naming;
@@ -57,17 +59,21 @@ fn show_main_window(app: &tauri::AppHandle) {
 pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+        explorer::submit(app, args.into_iter().skip(1));
         show_main_window(app);
     }));
 
     builder
         .manage(audio_queue::AudioState::default())
         .manage(beat_review::ReviewState::default())
+        .manage(explorer::ExplorerState::default())
+        .manage(desktop_upload::UploadState::default())
         .manage(rename::RenameState::default())
         .manage(render::ExportState::default())
         .manage(render::finalize::DeliveryState::default())
         .setup(|app| {
+            explorer::submit(app.handle(), std::env::args().skip(1));
             let timer = production_timer::ProductionTimerState::load(app.handle())
                 .map_err(|error| std::io::Error::other(error))?;
             app.manage(timer);
@@ -104,6 +110,12 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             get_app_status,
+            explorer::take_explorer_requests,
+            explorer::resolve_explorer_selection,
+            desktop_upload::authorize_desktop_upload,
+            desktop_upload::desktop_upload_account,
+            desktop_upload::disconnect_desktop_upload,
+            desktop_upload::upload_private_beat,
             scanner::scan_beat_folders,
             beat_review::inspect_review_beat,
             beat_review::preview_review_key,

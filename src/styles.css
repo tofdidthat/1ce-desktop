@@ -252,3 +252,21 @@ body,.application,.main-area{background:var(--onece-web-bg);color:var(--onece-we
 .queue-action-popup button{display:flex;align-items:center;gap:7px;padding:7px 8px;border:0;border-radius:4px;background:transparent;color:#f5f3ff;font:inherit;font-size:11px;white-space:nowrap;text-align:left;cursor:pointer}
 .queue-action-popup button:hover:enabled,.queue-action-popup button:focus-visible{background:#ffffff15}
 .queue-action-popup button:disabled{opacity:.5;cursor:default}
+.onece-upload-fields {
+  display: grid;
+  gap: 14px;
+  padding: 22px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.onece-upload-fields p { margin: 0; color: #c2b9d0; }
+.onece-upload-fields [role=alert] { color: #f3aab6; }
+.onece-upload-fields label { display: grid; gap: 7px; max-width: 460px; }
+.onece-upload-fields input {
+  padding: 9px 12px;
+  border: 1px solid #494250;
+  border-radius: 8px;
+  background: #17171c;
+  color: inherit;
+}
+.onece-upload-fields div > span { margin-left: 7px; color: #b0a7bd; }

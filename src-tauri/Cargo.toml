@@ -1,6 +1,6 @@
 [package]
 name = "onece-desktop"
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.3"
 description = "1CE Desktop — local beat production workflow"
 authors = ["1CE"]
 edition = "2021"
@@ -17,7 +17,12 @@ tauri = { version = "2.12.3", features = ["tray-icon"] }
 tauri-plugin-dialog = "2.8.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "native-tls"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "native-tls", "stream"] }
+base64 = "0.23"
+getrandom = "0.4"
+tempfile = "3"
+tokio = { version = "1", features = ["fs", "io-util", "sync"] }
+tokio-util = { version = "0.7", features = ["io"] }
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"
 symphonia = { version = "0.5.5", default-features = false, features = ["mp3"] }
@@ -27,4 +32,4 @@ tauri-plugin-single-instance = "2.5.5"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_System_Diagnostics_ToolHelp", "Win32_System_StationsAndDesktops", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_System_Diagnostics_ToolHelp", "Win32_System_StationsAndDesktops", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

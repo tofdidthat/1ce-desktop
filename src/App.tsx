@@ -10,10 +10,11 @@ import { BeatReview } from './BeatReview';
 import { readReviewPreference, writeReviewPreference, type Outcome } from './beat-review-model';
 import { DeliveryPanel, DeliveryRecovery, type DeliveryReceipt } from './DeliveryPanel';
 import { ProductionTimerHistory, type TimerSnapshot } from './ProductionTimer';
+import { emptyUploadDraft, UploadPanel, type UploadDraft } from './UploadPanel';
 import { BEAT_QUEUE_EVENT, QUEUE_ACTION, QUEUE_ACTION_STATE, analyzableBeat, exportableBeat, isAudioBeat, receiveBeatQueue, mergeQueuePaths, canRunQueueAction, publishBeatQueue, readBeatQueue, type BeatFolder, type BeatQueueUpdate } from './beat-queue-state';
 import { reviewedKey, type KeyAnalysis, type AudioStatus, type AudioRenameResult } from './audio-queue';
 import {
-  ArrowDownToLine, Check, CircleAlert,
+  ArrowDownToLine, CircleAlert,
   CircleHelp, CloudUpload, FileAudio2, FolderClosed,
   Clock3, HardDrive, ListMusic, Settings2, Sparkles, X,
 } from 'lucide-react';
@@ -26,6 +27,9 @@ type RenamePlan = { id: string; oldFolder: string; newFolder: string; oldFile: s
 type ExportConfig = { executable: string; mp3Folder: string; stemsFolder: string; projectsFolder: string; compatibilityMode: boolean };
 type ExportJob = { folder: string; state: string; message: string; output: string | null; audioExported: boolean; uploadReady: boolean; keyAnalysis?: KeyAnalysis | null; keyProgress?: number | null; delivery?: DeliveryReceipt | null };
 type ExportStatus = { jobs: ExportJob[]; running: boolean };
+type ExplorerRequest = { action: 'export' | 'upload'; path: string };
+type ExplorerSelection = { folder: string; project: string; audio: string | null };
+const pathName = (path: string) => path.split(/[\\/]/).at(-1)?.toLowerCase();
 const defaultTemplate = '{name} {bpm} {key} {producer}';
 
 const browserPreview = typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window);
@@ -73,6 +77,9 @@ function NavItem({ label, Icon, active, onClick }: {
 
 export default function App() {
   const [section, setSection] = useState<Section>('organize');
+  const [uploadDraft, setUploadDraft] = useState<UploadDraft>(emptyUploadDraft);
+  const [uploadBusy, setUploadBusy] = useState(false);
+  const [explorerSignal, setExplorerSignal] = useState(0);
   const [folders, setFolders] = useState<BeatFolder[]>(() => readBeatQueue());
   const [selectedPath, setSelectedPath] = useState(() => readReviewPreference('selectedPath', ''));
   const [reviewIds, setReviewIds] = useState(() => readReviewPreference<Record<string, string>>('identities', {}));
@@ -130,6 +137,60 @@ export default function App() {
   const queuePanelRef = useRef<HTMLElement | null>(null);
   const scanningRef = useRef(false);
   function deliveryBusy(value: boolean) { scanningRef.current = value; setBusy(value); }
+
+  useEffect(() => {
+    if (browserPreview) return;
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    void listen('explorer-request', () => setExplorerSignal(value => value + 1)).then(unlisten => {
+      if (disposed) { unlisten(); return; }
+      stop = unlisten;
+      setExplorerSignal(value => value + 1);
+    }).catch(() => setError('The Explorer menu is unavailable.'));
+    return () => { disposed = true; stop?.(); };
+  }, []);
+
+  const processedExplorerSignal = useRef(0);
+  useEffect(() => {
+    if (browserPreview || explorerSignal === processedExplorerSignal.current || busy || exportBusy || audioBusy || uploadBusy ||
+        scanningRef.current || exportRef.current || audioRef.current || renameBatchRef.current) return;
+    processedExplorerSignal.current = explorerSignal;
+    scanningRef.current = true;
+    setBusy(true);
+    void (async () => {
+      try {
+        const requests = await invoke<ExplorerRequest[]>('take_explorer_requests');
+        let queue = folders;
+        for (const request of requests) {
+          setSection(request.action === 'export' ? 'organize' : 'upload');
+          try {
+            const selection = await invoke<ExplorerSelection>('resolve_explorer_selection', { path: request.path });
+            if (request.action === 'upload') {
+              const receipt = exportJobs.find(job => job.folder.toLowerCase() === selection.folder.toLowerCase() && job.delivery?.uploadReady)?.delivery;
+              const name = receipt?.finalName.toLowerCase();
+              const audio = receipt?.destinations.find(path => pathName(path) === `${name}.mp3`)
+                || receipt?.destinations.find(path => pathName(path) === `${name}.wav`) || selection.audio || '';
+              const stems = receipt?.destinations.find(path => /\.zip$/i.test(path)) || '';
+              setUploadDraft({ audio, stems, title: receipt?.finalName || selection.project.replace(/\.flp$/i, ''), project: selection.project });
+            } else {
+              const [beat] = await invoke<BeatFolder[]>('scan_beat_folders', { paths: [selection.folder], template: nameTemplate });
+              if (!beat || beat.projectFile !== selection.project) throw new Error('The project selection changed. Open it from Explorer again.');
+              const same = (item: BeatFolder) => item.folder.toLowerCase() === beat.folder.toLowerCase();
+              if (queue.length >= 250 && !queue.some(same)) throw new Error('The Beat Queue is full. Remove a beat and try again.');
+              queue = queue.some(same) ? queue.map(item => same(item) ? beat : item) : [...queue, beat];
+              setFolders(queue);
+              setSelectedPath(beat.folder);
+            }
+            setError(null);
+          } catch (cause) {
+            if (request.action === 'upload') setUploadDraft(emptyUploadDraft);
+            setError(String(cause));
+          }
+        }
+      } catch (cause) { setError(String(cause)); }
+      finally { scanningRef.current = false; setBusy(false); }
+    })();
+  }, [explorerSignal, busy, exportBusy, audioBusy, uploadBusy, exportJobs, folders, nameTemplate]);
 
   useEffect(() => {
     if (browserPreview) return;
@@ -670,16 +731,7 @@ export default function App() {
               </aside>
             </div>
           </div>
-        ) : section === 'upload' ? (
-          <div className="page-content">
-            <header className="page-heading"><div><span className="overline">DELIVERY WORKSPACE</span><h1>Upload</h1><p className="page-description">One place to send your exports to 1CE.</p></div><span className="phase-chip">Coming later</span></header>
-            <section className="project-surface upload-surface">
-              <div className="surface-toolbar"><div className="surface-title"><h2>Transfer queue</h2><span className="count-pill">0</span></div><span className="surface-hint">Nothing queued</span></div>
-              <div className="empty-state upload-empty"><div className="empty-art"><CloudUpload size={30} strokeWidth={1.4} /></div><h3>Your queue is empty</h3><p>After export, send your beats to 1CE. The website will take care of publishing and delivery retries.</p></div>
-            </section>
-            <div className="info-note"><Check size={17} /><span>Uploads happen through the 1CE API. Social publishing stays on the website.</span></div>
-          </div>
-        ) : section === 'timer' ? (
+        ) : section === 'upload' ? null : section === 'timer' ? (
           <div className="page-content"><ProductionTimerHistory key={timerHistoryVersion} /></div>
         ) : (
           <div className="page-content">
@@ -711,11 +763,12 @@ export default function App() {
                 void invoke<ExportConfig>('save_export_config', { config: { ...exportConfig, compatibilityMode: !exportConfig.compatibilityMode } }).then(setExportConfig).catch(cause => setError(String(cause)));
               }}><span /></button></div>
               <div className="setting-row"><div className="setting-icon"><FolderClosed size={19} /></div><div className="setting-copy"><strong>Delivery recovery</strong><span>Verify or resume an export from its private recovery records. Music destinations remain unchanged.</span><DeliveryRecovery disabled={browserPreview || busy || exportBusy} onBusy={deliveryBusy} defaultPath={exportConfig.stemsFolder} /></div></div>
-              <div className="setting-row"><div className="setting-icon"><CircleHelp size={19} /></div><div className="setting-copy"><strong>About 1CE Desktop</strong><span>{status?.version || '0.2.0-alpha.2'} · Windows-first · Local by design</span></div><span className="setting-state">Alpha</span></div>
+              <div className="setting-row"><div className="setting-icon"><CircleHelp size={19} /></div><div className="setting-copy"><strong>About 1CE Desktop</strong><span>{status?.version || '0.2.0-alpha.3'} · Windows-first · Local by design</span></div><span className="setting-state">Alpha</span></div>
             </section>
             {error && <div className="error-banner" role="alert">{error}</div>}
           </div>
         )}
+        <div hidden={section !== 'upload'}><UploadPanel draft={uploadDraft} onDraft={setUploadDraft} onBusy={setUploadBusy} disabled={browserPreview} />{error && <div className="error-banner" role="alert">{error}</div>}</div>
         <footer className="footer"><span>1CE Desktop <span className="footer-separator">·</span> Alpha</span><span>Made for producers</span></footer>
       </main>
     </div>
