@@ -1,27 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { confirm } from '@tauri-apps/plugin-dialog';
-import { AudioLines, FileMusic, FolderOpen, RefreshCw } from 'lucide-react';
+import { AudioLines, FileMusic, FolderOpen } from 'lucide-react';
 import { reviewedKey, type KeyAnalysis } from './audio-queue';
-import { audioStem, generatedTitle, latestTracks, matchedGroup, metadataOnly, readReviewPreference, reviewAudioBlob, reviewTitleKey, selectedAudio, writeReviewPreference, type Catalog, type Local, type Operation, type Outcome, type Preview, type Project } from './beat-review-model';
+import { audioStem, generatedTitle, metadataOnly, readReviewPreference, reviewAudioBlob, reviewTitleKey, reviewUploadDraft, selectedAudio, writeReviewPreference, type Local, type Outcome, type Preview } from './beat-review-model';
 import type { BeatFolder } from './beat-queue-state';
+import type { DeliveryReceipt } from './DeliveryPanel';
+import type { UploadDraft } from './UploadPanel';
 import './beat-review.css';
-
-const emptyCatalog: Catalog = { tracks: [], folders: [] };
-const actions: Record<Operation, string> = {
-  rename_local: 'Rename locally',
-  rename_samply: 'Rename on Samply',
-  upload_samply: 'Send to Samply',
-};
-
-const demoProject = { id: 'example', name: 'Example project' };
-const demoCatalog: Catalog = {
-  folders: [],
-  tracks: [
-    { id: 'new', group: 'stack', name: 'bigtruck 140 E', path: 'bigtruck / bigtruck 140 E', parentId: null, created: 2, modified: 2 },
-    { id: 'old', group: 'stack', name: 'bigtruck', path: 'bigtruck / bigtruck', parentId: null, created: 1, modified: 1 },
-  ],
-};
 
 type Props = {
   beat: BeatFolder;
@@ -36,6 +22,8 @@ type Props = {
   setBusy: (value: boolean) => void;
   onRenamed: (outcome: Outcome, title: string) => Promise<void>;
   onRecovery: () => Promise<void>;
+  delivery?: DeliveryReceipt | null;
+  onUpload: (draft: UploadDraft) => void;
 };
 
 function ReviewPlayer({ label, item, load }: { label: string; item: string; load: () => Promise<ArrayBuffer> }) {
@@ -73,17 +61,9 @@ function localSource(local: Local, audio: string): string {
   return candidates.find(name => !metadataOnly(name)) || candidates.find(Boolean) || '';
 }
 
-export function BeatReview({ beat, beatId, existingNames, initialName, smartRename, toggleSmartRename, template, browserPreview, busy, setBusy, onRenamed, onRecovery }: Props) {
+export function BeatReview({ beat, beatId, existingNames, initialName, smartRename, toggleSmartRename, template, browserPreview, busy, setBusy, onRenamed, onRecovery, delivery, onUpload }: Props) {
   const [local, setLocal] = useState<Local | null>(null);
   const [audio, setAudio] = useState('');
-  const [destination, setDestination] = useState('samply');
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [project, setProject] = useState(() => browserPreview ? demoProject.id : readReviewPreference('samplyProject', ''));
-  const [folder, setFolder] = useState('');
-  const [catalog, setCatalog] = useState<Catalog | null>(null);
-  const [remoteGroup, setRemoteGroup] = useState<string | null>(null);
-  const [refresh, setRefresh] = useState(0);
-  const [remoteError, setRemoteError] = useState('');
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const [name, setName] = useState(initialName);
   const [draftTouched, setDraftTouched] = useState(false);
@@ -94,12 +74,7 @@ export function BeatReview({ beat, beatId, existingNames, initialName, smartRena
   const localSelection = { path: beat.folder, audioFile: audio || null, projectFile: local?.projectFile || null };
 
   const source = local ? localSource(local, audio) : beat.folderName;
-  const linked = readReviewPreference<string>('samplyLink.' + beatId + '.' + project, '');
-  const inferred = catalog ? matchedGroup(catalog, [source, beat.folderName, audio, local?.projectFile || '', initialName]) : '';
-  const group = remoteGroup ?? (linked || inferred);
-  const availableTracks = catalog ? latestTracks(catalog) : [];
-  const remote = availableTracks.find(track => track.group === group);
-  const revision = JSON.stringify([beatId, beat.folder, localSelection.projectFile, audio, destination, project, folder, remote?.id, remote?.name, remote?.modified, name]);
+  const revision = JSON.stringify([beatId, beat.folder, localSelection.projectFile, audio, name]);
   const currentRevision = useRef(revision);
   currentRevision.current = revision;
 
@@ -119,38 +94,6 @@ export function BeatReview({ beat, beatId, existingNames, initialName, smartRena
   }, [beat.folder, browserPreview]);
 
   useEffect(() => {
-    if (destination !== 'samply') return;
-    let disposed = false;
-    setRemoteError('');
-    const load = browserPreview ? Promise.resolve([demoProject]) : invoke<Project[]>('samply_projects');
-    void load.then(items => {
-      if (disposed) return;
-      setProjects(items);
-      setProject(value => items.some(item => item.id === value) ? value : (items.length === 1 ? items[0].id : ''));
-      if (!items.length) setRemoteError('No Samply projects available for this connection.');
-    }).catch(cause => {
-      if (disposed) return;
-      setProjects([]);
-      setRemoteError(String(cause));
-    });
-    return () => { disposed = true; };
-  }, [destination, browserPreview, refresh]);
-
-  useEffect(() => {
-    setCatalog(null);
-    if (destination !== 'samply' || !project || !projects.some(item => item.id === project)) return;
-    let disposed = false;
-    const load = browserPreview ? Promise.resolve(demoCatalog) : invoke<Catalog>('samply_catalog', { project });
-    void load.then(value => {
-      if (disposed) return;
-      setCatalog(value);
-      setFolder(current => value.folders.some(item => item.id === current) ? current : '');
-      writeReviewPreference('samplyProject', project);
-    }).catch(cause => { if (!disposed) setRemoteError(String(cause)); });
-    return () => { disposed = true; };
-  }, [destination, project, projects, browserPreview, refresh]);
-
-  useEffect(() => {
     if (!local || draftTouched) return;
     const needsTitle = metadataOnly(source) && metadataOnly(initialName);
     const original = needsTitle ? source : metadataOnly(initialName) ? source : initialName;
@@ -161,10 +104,8 @@ export function BeatReview({ beat, beatId, existingNames, initialName, smartRena
     let title = original;
     if (needsTitle) {
       const assigned = readReviewPreference<Record<string, string>>('generatedTitles', {});
-      const usedCatalog = catalog ?? emptyCatalog;
-      const existing = [...existingNames, ...usedCatalog.tracks.map(track => track.name)];
-      if (assigned[beatId] && existing.some(entry => reviewTitleKey(entry) === reviewTitleKey(assigned[beatId]))) delete assigned[beatId];
-      const generated = generatedTitle(beatId, assigned, existing);
+      if (assigned[beatId] && existingNames.some(entry => reviewTitleKey(entry) === reviewTitleKey(assigned[beatId]))) delete assigned[beatId];
+      const generated = generatedTitle(beatId, assigned, existingNames);
       writeReviewPreference('generatedTitles', { ...assigned, [beatId]: generated });
       title = [generated, original].filter(Boolean).join(' ');
     }
@@ -178,10 +119,11 @@ export function BeatReview({ beat, beatId, existingNames, initialName, smartRena
       .then(value => { if (!disposed) setName(value.proposed); })
       .catch(() => { if (!disposed) setName(title); });
     return () => { disposed = true; };
-  }, [audio, beatId, browserPreview, catalog, draftTouched, existingNames, initialName, local, smartRename, source, template]);
+  }, [audio, beatId, browserPreview, draftTouched, existingNames, initialName, local, smartRename, source, template]);
 
-  async function run(operation: Operation) {
+  async function renameLocally() {
     if (locked || browserPreview || activeOperation.current) return;
+    const operation = 'rename_local';
     const exact = currentRevision.current;
     const revisionId = crypto.randomUUID();
     activeOperation.current = true;
@@ -191,25 +133,16 @@ export function BeatReview({ beat, beatId, existingNames, initialName, smartRena
     try {
       const preview = await invoke<Preview>('prepare_beat_review', { request: {
         beatId, revision: revisionId, operation, local: localSelection, title: name.trim(),
-        project: project || null, folder: folder || null, remote: remote ?? null,
       } });
       if (exact !== currentRevision.current) return;
-      const projectLabel = projects.find(item => item.id === project)?.name;
-      const uploadFolder = operation === 'upload_samply' ? catalog?.folders.find(item => item.id === folder)?.path : undefined;
-      const target = operation === 'rename_local' ? 'Local files' : [projectLabel, uploadFolder].filter(Boolean).join(' / ');
-      const approved = await confirm([target, '', 'Before', ...preview.before, '', 'After', ...preview.after].join('\n'),
-        { title: actions[operation], kind: 'warning', okLabel: actions[operation], cancelLabel: 'Cancel' });
+      const approved = await confirm(['Local files', '', 'Before', ...preview.before, '', 'After', ...preview.after].join('\n'),
+        { title: 'Rename locally', kind: 'warning', okLabel: 'Rename locally', cancelLabel: 'Cancel' });
       if (!approved || exact !== currentRevision.current) return;
       const outcome = await invoke<Outcome>('apply_beat_review', { id: preview.id, revision: revisionId, operation });
-      if (project && remote) writeReviewPreference('samplyLink.' + beatId + '.' + project, remote.group);
       if (outcome.newPath) await onRenamed(outcome, name.trim());
-      if (operation !== 'rename_local') {
-        setNotice({ text: operation === 'upload_samply' ? 'Samply accepted the audio. Processing may take a moment.' : 'Samply title updated.' });
-        setRefresh(value => value + 1);
-      }
     } catch (cause) {
       setNotice({ text: String(cause), error: true });
-      if (operation === 'rename_local') await onRecovery();
+      await onRecovery();
     } finally {
       activeOperation.current = false;
       setOperating(false);
@@ -249,25 +182,18 @@ export function BeatReview({ beat, beatId, existingNames, initialName, smartRena
   const localUnchanged = local?.folderName === editedName &&
     (!local.projectFile || local.projectFile === editedName + '.flp') &&
     (!audio || audioStem(audio) === editedName);
-  const samplyReady = destination === 'samply' && !!catalog;
+  const upload = local ? reviewUploadDraft(beat, local, audio, name, delivery) : null;
+  const libraryStatus = !local ? 'Local files must be available to prepare an upload.'
+    : upload?.audio ? 'Review the files and save a private beat in Upload.'
+    : local.audioFiles.length ? 'Choose a local WAV or MP3 to prepare the upload.'
+    : 'Export the project or add a WAV or MP3 to prepare the upload.';
+
   return <section className="beat-review-panel" aria-labelledby="beat-review-heading">
     <header className="beat-review-header">
       <div><h2 id="beat-review-heading">Beat Review</h2><p title={beat.folder}>{beat.folderName}</p></div>
-      <label>Destination
-        <select value={destination} disabled={locked} onChange={event => setDestination(event.target.value)}>
-          <option value="samply">Samply</option><option value="1ce">1CE Library</option><option value="other">Other destinations</option>
-        </select>
-      </label>
+      <div className="review-destination"><span>Destination</span><strong>1CE Library</strong></div>
     </header>
 
-    {destination === 'samply' && projects.length > 0 && <div className="review-destination">
-      <label>Samply project
-        <select value={project} disabled={locked} onChange={event => { setCatalog(null); setProject(event.target.value); setRemoteGroup(null); setFolder(''); }}>
-          <option value="">Choose a project</option>{projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
-      </label>
-      <button className="review-button icon" type="button" title="Refresh Samply catalog" aria-label="Refresh Samply catalog" disabled={locked} onClick={() => { setCatalog(null); setRefresh(value => value + 1); }}><RefreshCw size={15} /></button>
-    </div>}
     <div className="review-comparison">
       <article className="review-version">
         <h3><FolderOpen size={15} /> Local</h3>
@@ -283,23 +209,9 @@ export function BeatReview({ beat, beatId, existingNames, initialName, smartRena
       </article>
 
       <article className="review-version">
-        <h3><FileMusic size={15} /> {destination === 'samply' ? 'Latest on Samply' : destination === '1ce' ? '1CE Library' : 'Other destinations'}</h3>
-        {destination !== 'samply' ? <p>This destination is not connected.</p> : remoteError ? <p role="status">{remoteError} <button type="button" className="review-button" disabled={locked} onClick={() => setRefresh(value => value + 1)}>Retry</button></p> : !catalog
-          ? <p>{project || !projects.length ? 'Loading Samply…' : 'Choose a Samply project to compare versions.'}</p> : <>
-            <p title={remote?.path || ''}>{remote?.path || 'No matching version selected'}</p>
-            <label>Samply beat
-              <select value={remote?.group || ''} disabled={locked} onChange={event => {
-                setRemoteGroup(event.target.value);
-                writeReviewPreference('samplyLink.' + beatId + '.' + project, event.target.value);
-              }}>
-                <option value="">No linked beat</option>{availableTracks.map(track => <option key={track.group} value={track.group}>{track.path}</option>)}
-              </select>
-            </label>
-            {remote && !browserPreview && <ReviewPlayer key={project + remote.id + remote.modified} label="Play latest Samply audio" item="Samply audio" load={() => invoke('play_samply_audio', { project, file: remote.id })} />}
-            {!remote && <label>Send to folder<select value={folder} disabled={locked} onChange={event => setFolder(event.target.value)}>
-              <option value="">Project root</option>{catalog.folders.map(item => <option key={item.id} value={item.id}>{item.path}</option>)}
-            </select></label>}
-          </>}
+        <h3><FileMusic size={15} /> 1CE Library</h3>
+        <p>{libraryStatus}</p>
+        {upload?.audio && <p title={upload.audio}>{upload.audio.split(/[\\/]/).at(-1)}{upload.stems ? ' + stems ZIP' : ''}</p>}
       </article>
     </div>
 
@@ -316,9 +228,9 @@ export function BeatReview({ beat, beatId, existingNames, initialName, smartRena
       </div>
     </div>
     <div className="review-actions">
-      <button type="button" className="review-button" disabled={locked || browserPreview || !editedName || !localReady || localUnchanged} onClick={() => void run('rename_local')}>{actions.rename_local}</button>
-      {destination === 'samply' && <button type="button" className="review-button" disabled={locked || browserPreview || !editedName || !local || !samplyReady || !remote || remote.name === editedName} onClick={() => void run('rename_samply')}>{actions.rename_samply}</button>}
-      {destination === 'samply' && <button type="button" className="review-button" disabled={locked || browserPreview || !editedName || !audio || !samplyReady || !!remote || !!inferred || !!linked} onClick={() => void run('upload_samply')}>{actions.upload_samply}</button>}
+      <button type="button" className="review-button" disabled={locked || browserPreview || !editedName || !localReady || localUnchanged} onClick={() => void renameLocally()}>Rename locally</button>
+      <button type="button" className="review-button" disabled={locked || browserPreview || !upload?.audio || !editedName}
+        onClick={() => { if (upload?.audio) onUpload(upload); }}>Review upload to 1CE</button>
     </div>
     {notice && <p className={notice.error ? 'review-error' : 'review-notice'} role={notice.error ? 'alert' : 'status'}>{notice.text}</p>}
   </section>;

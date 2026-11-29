@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generatedTitle, latestTracks, matchedGroup, metadataOnly, reviewAudioBlob, selectedAudio } from '../src/beat-review-model.ts';
+import { generatedTitle, latestTracks, matchedGroup, metadataOnly, reviewAudioBlob, reviewUploadDraft, selectedAudio } from '../src/beat-review-model.ts';
 
 const track = (id, group, name, created, path = name) => ({ id, group, name, created, path, modified: 0, parentId: null });
 const catalog = (...tracks) => ({ tracks, folders: [] });
@@ -42,4 +42,27 @@ test('builds the same playable WAV blob from binary IPC and the array fallback',
     assert.equal(blob.type, 'audio/wav');
     assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), wave);
   }
+});
+
+const project = { folder: 'C:\\Beats\\Dawn' };
+const local = { projectFile: 'Dawn.flp', audioFiles: ['Alternate.wav'] };
+const delivery = { finalName: 'Dawn', uploadReady: true, destinations: ['C:\\Exports\\Dawn.wav', 'C:\\Exports\\Dawn.mp3', 'C:\\Beats\\Dawn\\Dawn.zip'] };
+
+test('hands off the selected audio and edited title without mixing in stems from another render', () => {
+  assert.deepEqual(reviewUploadDraft(project, local, 'Alternate.wav', '  New title  ', delivery), {
+    audio: 'C:\\Beats\\Dawn\\Alternate.wav', stems: '', title: 'New title', project: 'Dawn.flp',
+  });
+  const audio = { kind: 'audio', folder: 'C:/Beats/Alternate.wav' };
+  assert.deepEqual(reviewUploadDraft(audio, { ...local, projectFile: null }, 'Alternate.wav', 'Audio only'), {
+    audio: audio.folder, stems: '', title: 'Audio only', project: '',
+  });
+});
+
+test('uses a finalized master with its stems when the project has no local audio', () => {
+  const unrendered = { ...local, audioFiles: [] };
+  assert.deepEqual(reviewUploadDraft(project, unrendered, '', 'Edited', delivery), {
+    audio: delivery.destinations[1], stems: delivery.destinations[2], title: 'Edited', project: 'Dawn.flp',
+  });
+  assert.equal(reviewUploadDraft(project, unrendered, '', 'Edited', { ...delivery, uploadReady: false }).audio, '');
+  assert.equal(reviewUploadDraft(project, local, '', 'Edited', delivery).audio, '');
 });

@@ -616,10 +616,12 @@ export default function App() {
                 beat={activeBeat} beatId={reviewIds[activeBeat.folder]} existingNames={existingNames}
                 initialName={manualNames[activeBeat.folder] || activeBeat.folderName}
                 smartRename={smartRename} toggleSmartRename={toggleSmartRename} template={nameTemplate}
-                browserPreview={browserPreview} busy={busy || exportBusy || audioBusy} setBusy={deliveryBusy}
+                browserPreview={browserPreview} busy={busy || exportBusy || audioBusy || uploadBusy} setBusy={deliveryBusy}
+                delivery={exportJobs.find(job => job.folder === activeBeat.folder && job.delivery?.uploadReady)?.delivery}
+                onUpload={draft => { setError(null); setUploadDraft(draft); setSection('upload'); }}
                 onRenamed={(outcome, title) => reviewRenamed(activeBeat, outcome, title)} onRecovery={loadRecoveries} />
                 : <section className="beat-review-panel" aria-labelledby="beat-review-heading">
-                  <h2 id="beat-review-heading">Beat Review</h2><p>Add a beat to the queue to compare versions and review its name.</p>
+                  <h2 id="beat-review-heading">Beat Review</h2><p>Add a beat to review its name and prepare an upload to 1CE Library.</p>
                 </section>}
               <details className="export-settings-panel review-export-setup">
                 <summary>Export setup</summary>
