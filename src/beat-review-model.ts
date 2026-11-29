@@ -1,3 +1,7 @@
+import type { BeatFolder } from './beat-queue-state';
+import type { DeliveryReceipt } from './DeliveryPanel';
+import type { UploadDraft } from './UploadPanel';
+
 export type Project = { id: string; name: string };
 export type Track = { id: string; group: string; name: string; path: string; parentId: string | null; created: number; modified: number };
 export type Catalog = { tracks: Track[]; folders: { id: string; path: string }[] };
@@ -86,6 +90,27 @@ export function selectedAudio(local: Local): string {
   const stem = audioStem(local.projectFile || local.folderName).toLowerCase();
   const matching = local.audioFiles.filter(file => audioStem(file).toLowerCase() === stem);
   return matching.length === 1 ? matching[0] : '';
+}
+
+export function reviewUploadDraft(beat: BeatFolder, local: Local, audio: string, title: string, delivery?: DeliveryReceipt | null): UploadDraft {
+  const fileName = (path: string) => path.split(/[\\/]/).at(-1)?.toLowerCase();
+  const normalize = (path: string) => path.replace(/\\/g, '/').toLowerCase();
+  const destinations = delivery?.uploadReady ? delivery.destinations : [];
+  const deliveredAudio = destinations.filter(path => /\.(mp3|wav)$/i.test(path));
+  const finalName = delivery?.finalName.toLowerCase();
+  const master = deliveredAudio.find(path => fileName(path) === `${finalName}.mp3`)
+    || deliveredAudio.find(path => fileName(path) === `${finalName}.wav`) || '';
+
+  let audioPath = '';
+  if (audio && local.audioFiles.includes(audio)) {
+    if (beat.kind === 'audio') audioPath = beat.folder;
+    else audioPath = beat.folder.replace(/[\\/]+$/, '') + (beat.folder.includes('\\') ? '\\' : '/') + audio;
+  } else if (!local.audioFiles.length && beat.kind !== 'audio') {
+    audioPath = master;
+  }
+  const stems = audioPath && deliveredAudio.some(path => normalize(path) === normalize(audioPath))
+    ? destinations.find(path => /\.zip$/i.test(path)) || '' : '';
+  return { audio: audioPath, stems, title: title.trim(), project: local.projectFile || '' };
 }
 
 export function reviewAudioBlob(raw: unknown): Blob {

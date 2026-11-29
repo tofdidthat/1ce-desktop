@@ -67,7 +67,7 @@ export function UploadPanel({ draft, onDraft, onBusy, disabled }: {
           onClick={() => void run(account ? 'disconnect' : 'connect')}>{account ? 'Disconnect' : 'Connect in browser'}</button>
       </div>
       <div className="onece-upload-fields">
-        {draft.project && <p>Explorer selection <strong>{draft.project}</strong></p>}
+        {draft.project && <p>Project <strong>{draft.project}</strong></p>}
         {draft.project && !draft.audio && <p>Choose the rendered audio for this project. If you haven’t rendered it yet, use Export 1ce.</p>}
         <label>Beat title <input value={draft.title} maxLength={180} disabled={busy} onChange={event => onDraft({ ...draft, title: event.target.value })} /></label>
         <div><button type="button" className="secondary-button" disabled={busy} onClick={() => void choose('audio')}>Choose audio</button> <span title={draft.audio}>{draft.audio ? fileName(draft.audio) : 'No MP3 or WAV selected'}</span></div>
