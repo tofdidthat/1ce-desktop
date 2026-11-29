@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "1CE Desktop",
-  "version": "0.2.0-alpha.1",
+  "version": "0.2.0-alpha.3",
   "identifier": "lol.onece.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -21,11 +21,12 @@
         "backgroundColor": "#111114"
       }
     ],
-    "security": { "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost; style-src 'self' 'unsafe-inline'" }
+    "security": { "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost; style-src 'self' 'unsafe-inline'; media-src 'self' blob:" }
   },
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "icon": ["icons/icon.png", "icons/icon.ico"]
+    "icon": ["icons/icon.png", "icons/icon.ico"],
+    "windows": { "nsis": { "installerHooks": "installer/explorer.nsh" } }
   }
 }
