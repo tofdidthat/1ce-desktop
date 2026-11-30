@@ -4,6 +4,7 @@ import App from './App';
 import { ProductionTimerPopover } from './ProductionTimer';
 import { TaskStrip } from './TaskStrip';
 import './styles.css';
+import './shell.css';
 
 const timerView = new URLSearchParams(window.location.search).get('view') === 'timer';
 const tasksView = new URLSearchParams(window.location.search).get('view') === 'tasks';
@@ -14,3 +15,4 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     {tasksView ? <TaskStrip /> : timerView ? <ProductionTimerPopover /> : <App />}
   </React.StrictMode>,
 );
+

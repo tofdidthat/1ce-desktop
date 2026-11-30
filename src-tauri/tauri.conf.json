@@ -14,8 +14,8 @@
       {
         "label": "main",
         "title": "1CE Desktop",
-        "width": 1160,
-        "height": 760,
+        "width": 1280,
+        "height": 840,
         "minWidth": 850,
         "minHeight": 620,
         "backgroundColor": "#111114"
