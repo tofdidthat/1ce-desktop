@@ -35,7 +35,7 @@ export function FilaRow({ tone, label, title, sub, bpm, keyText, progress, actio
         <span className={`m-pill m-s-${tone}`} role="status">{label}</span>
         {progress !== null && <div className={`m-track${progress === 'run' ? ' run' : ''}`}><i style={progress === 'run' ? undefined : { width: `${Math.max(2, Math.min(100, progress))}%` }} /></div>}
       </div>
-      <div className="m-act">{action}{remove && <button type="button" className="m-x" aria-label={removeLabel} title="Remover da fila" onClick={remove}><X size={14} /></button>}</div>
+      <div className="m-act">{action}{remove && <button type="button" className="m-x" aria-label={removeLabel} title="Remove from queue" onClick={remove}><X size={14} /></button>}</div>
     </div>
     {extras && <div className="m-extra" hidden={!expanded}>{extras}</div>}
   </>;
