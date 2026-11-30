@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { QueueFooterActions } from './QueueFooterActions';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { emit, listen } from '@tauri-apps/api/event';
 import { confirm, open } from '@tauri-apps/plugin-dialog';
@@ -14,10 +13,10 @@ import { emptyUploadDraft, UploadPanel, type UploadDraft } from './UploadPanel';
 import { BEAT_QUEUE_EVENT, QUEUE_ACTION, QUEUE_ACTION_STATE, analyzableBeat, exportableBeat, isAudioBeat, receiveBeatQueue, mergeQueuePaths, canRunQueueAction, publishBeatQueue, readBeatQueue, type BeatFolder, type BeatQueueUpdate } from './beat-queue-state';
 import { reviewedKey, type KeyAnalysis, type AudioStatus, type AudioRenameResult } from './audio-queue';
 import { beatStatus } from './beat-status';
+import { DropDisc, FilaRow } from './FilaView';
 import {
-  ArrowDownToLine, CircleAlert,
-  CircleHelp, CloudUpload, FileAudio2, FolderClosed,
-  Clock3, Headphones, HardDrive, ListMusic, Settings2, Sparkles, Timer, X,
+  CircleHelp, CloudUpload, FolderClosed,
+  Clock3, Headphones, HardDrive, ListMusic, Settings2, Timer,
 } from 'lucide-react';
 
 type Section = 'organize' | 'timer' | 'review' | 'upload' | 'settings';
@@ -43,11 +42,19 @@ const defaultTemplate = '{name} {bpm} {key} {producer}';
 
 const browserPreview = typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window);
 
+const designSamples = (browserPreview && new URLSearchParams(window.location.search).get('samples') !== '0') || (() => { try { return window.localStorage.getItem('onece.designSamples') === '1'; } catch { return false; } })();
 const sampleFolders: BeatFolder[] = [
-  { folder: 'preview/bigtruck', folderName: 'bigtruck 140 e @tofdidthat', displayName: 'bigtruck', keyHint: 'E', bpm: 140, projectFile: 'bigtruck 140 e @tofdidthat.flp', projectCount: 1, state: 'ready', detail: 'Example project' },
-  { folder: 'preview/sup', folderName: 'sup 140 f @tofdidthat', displayName: 'sup', keyHint: 'F', bpm: 140, projectFile: 'sup 140 f @tofdidthat.flp', projectCount: 1, state: 'ready', detail: 'Example project' },
-  { folder: 'preview/spider', folderName: 'spider 140 f# @tofdidthat', displayName: 'spider', keyHint: 'F#', bpm: 140, projectFile: 'spider 140 f# @tofdidthat.flp', projectCount: 1, state: 'ready', detail: 'Example project' },
+  { folder: 'preview/noite', folderName: 'Noite 140', displayName: 'Noite 140', keyHint: '', bpm: 140, projectFile: 'Noite 140.flp', projectCount: 1, state: 'ready', detail: 'Exemplo' },
+  { folder: 'preview/sunset', folderName: 'Sunset Drill 142', displayName: 'Sunset Drill 142', keyHint: '', bpm: 142, projectFile: 'Sunset Drill 142.flp', projectCount: 1, state: 'ready', detail: 'Exemplo' },
+  { folder: 'preview/ghost', folderName: 'Ghost Keys 138', displayName: 'Ghost Keys 138', keyHint: '', bpm: 138, projectFile: 'Ghost Keys 138.flp', projectCount: 1, state: 'ready', detail: 'Exemplo' },
+  { folder: 'preview/lua', folderName: 'Lua Cheia 95', displayName: 'Lua Cheia 95', keyHint: 'Dm', bpm: 95, projectFile: 'Lua Cheia 95.flp', projectCount: 1, state: 'ready', detail: 'Exemplo' },
 ];
+const sampleRows: Record<string, { tone: 'render' | 'validate' | 'key' | 'disk'; label: string; progress: number | 'run' | null; sub: string; keyText: string }> = {
+  'preview/noite': { tone: 'render', label: 'Renderizando · 62%', progress: 62, sub: 'FLP · WAV + MP3 + stems', keyText: 'tom ainda não lido' },
+  'preview/sunset': { tone: 'validate', label: 'Find Key · 48%', progress: 48, sub: 'Áudio validado · render do seguinte', keyText: 'analisando' },
+  'preview/ghost': { tone: 'key', label: 'Precisa de tonalidade', progress: null, sub: 'Áudio preservado · a análise ficou inconclusiva', keyText: 'sem tom definido' },
+  'preview/lua': { tone: 'disk', label: 'Pronto no disco', progress: null, sub: 'Master verificado · pasta de entrega', keyText: 'Dm' },
+};
 
 const sections = [
   { id: 'organize', label: 'Fila', Icon: ListMusic },
@@ -72,32 +79,19 @@ function KeyResult({ result }: { result: KeyAnalysis }) {
   </div>;
 }
 
-function NavItem({ label, Icon, active, onClick }: {
-  label: string;
-  Icon: typeof ListMusic;
-  active: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button type="button" className={`nav-item${active ? ' active' : ''}`} onClick={onClick} aria-current={active ? 'page' : undefined} title={label}>
-      <Icon size={18} strokeWidth={1.85} aria-hidden="true" />
-      <span>{label}</span>
-      {active && <span className="nav-active-indicator" aria-hidden="true" />}
-    </button>
-  );
-}
-
 export default function App() {
   const [section, setSection] = useState<Section>(readLastSection);
   const [uploadDraft, setUploadDraft] = useState<UploadDraft>(emptyUploadDraft);
   const [uploadBusy, setUploadBusy] = useState(false);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [accountId, setAccountId] = useState<number | null>(null);
   const [explorerSignal, setExplorerSignal] = useState(0);
   const [folders, setFolders] = useState<BeatFolder[]>(() => readBeatQueue());
   const [selectedPath, setSelectedPath] = useState(() => readReviewPreference('selectedPath', ''));
   const [reviewIds, setReviewIds] = useState(() => readReviewPreference<Record<string, string>>('identities', {}));
   const [manualNames, setManualNames] = useState<Record<string, string>>({});
   const renameName = (beat: BeatFolder) => manualNames[beat.folder] || (smartRename ? beat.namePreview : null);
-  const [showExamples, setShowExamples] = useState(browserPreview);
+  const [showExamples] = useState(designSamples);
   const [nameTemplate, setNameTemplate] = useState(() => {
     try { return window.localStorage.getItem('onece.filenameTemplate') || defaultTemplate; }
     catch { return defaultTemplate; }
@@ -111,7 +105,7 @@ export default function App() {
     } catch { return 'both'; }
   });
   const [includeStems, setIncludeStems] = useState(() => {
-    try { return window.localStorage.getItem('onece.previewStems') === 'true'; }
+    try { return window.localStorage.getItem('onece.previewStems') !== 'false'; }
     catch { return false; }
   });
   // Editing previews never writes files; Rename explicitly applies the queue names.
@@ -436,7 +430,7 @@ export default function App() {
     finally { await loadRecoveries(); scanningRef.current = false; setBusy(false); }
   }
 
-  const usingExamples = browserPreview && showExamples && folders.length === 0;
+  const usingExamples = designSamples && showExamples && folders.length === 0;
   const displayedFolders = usingExamples ? sampleFolders : folders;
   // Beat Review opens only after the producer picks a beat; nothing is selected by default.
   const activeBeat = displayedFolders.find(beat => beat.folder === selectedPath);
@@ -588,6 +582,75 @@ export default function App() {
     }
   }
 
+  useEffect(() => {
+    if (browserPreview) return;
+    void invoke<number | null>('desktop_upload_account').then(setAccountId).catch(() => setAccountId(null));
+  }, [section]);
+
+  const wavOn = audioFormat !== 'mp3', mp3On = audioFormat !== 'wav';
+  const toggleFormat = (kind: 'wav' | 'mp3') => {
+    const wav = kind === 'wav' ? !wavOn : wavOn, mp3 = kind === 'mp3' ? !mp3On : mp3On;
+    if (wav || mp3) setAudioFormat(wav && mp3 ? 'both' : wav ? 'wav' : 'mp3');
+  };
+  const formatLabel = audioFormat === 'both' ? 'WAV + MP3' : audioFormat.toUpperCase();
+  async function pickToQueue(kind: 'folder' | 'audio') {
+    try {
+      const chosen = await open(kind === 'folder' ? { directory: true, multiple: true } : { directory: false, multiple: true, filters: [{ name: 'Áudio', extensions: ['wav', 'mp3'] }] });
+      const paths = Array.isArray(chosen) ? chosen : typeof chosen === 'string' ? [chosen] : [];
+      if (paths.length) await scanFolders(paths);
+    } catch { setError('Não foi possível abrir o seletor.'); }
+  }
+  async function openCompactQueue() {
+    try { await invoke('production_timer_set_queue_mode', { enabled: true }); await invoke('production_timer_show'); }
+    catch (cause) { setError(String(cause)); }
+  }
+  const goReview = (beat: BeatFolder) => { if (usingExamples) return; setError(null); setSelectedPath(beat.folder); setSection('review'); };
+  const toggleExpanded = (folder: string) => setExpanded(items => ({ ...items, [folder]: !items[folder] }));
+
+  function filaRow(beat: BeatFolder) {
+    const sample = usingExamples ? sampleRows[beat.folder] : undefined;
+    const job = exportJobs.find(item => item.folder === beat.folder);
+    const audioJob = audioStatus.jobs.find(item => item.path === beat.folder);
+    const st = sample ?? statusFor(beat);
+    const tone = st.tone;
+    const label = st.label;
+    const isAudio = isAudioBeat(beat);
+    const progress: number | 'run' | null = sample ? sample.progress
+      : tone === 'validate' ? (job?.state === 'analyzing' ? job.keyProgress ?? 0 : audioJob?.progress ?? 0)
+      : tone === 'render' ? 'run' : null;
+    const sub = sample?.sub ?? (isAudio ? `${beat.audioFile?.split('.').pop()?.toUpperCase() ?? 'Áudio'} · áudio avulso` : `FLP · ${formatLabel}${includeStems ? ' + stems' : ''}`);
+    const deliveredKey = job?.delivery?.key ? `${job.delivery.key.root}${job.delivery.key.mode === 'minor' ? 'm' : ''}` : '';
+    const keyText = sample?.keyText ?? (tone === 'validate' ? 'analisando' : tone === 'key' ? 'sem tom definido' : deliveredKey || beat.keyHint || (beat.missingKey === false ? 'tom no título' : 'tom ainda não lido'));
+    const open = !!expanded[beat.folder];
+    const action = tone === 'render'
+      ? <button type="button" className="m-btn m-btn-quiet m-btn-sm" disabled={!usingExamples && !exportBusy} onClick={() => { if (!usingExamples) void cancelExport(); }}>Cancelar</button>
+      : tone === 'key' ? <button type="button" className="m-btn m-btn-primary m-btn-sm" onClick={() => toggleExpanded(beat.folder)}>Definir tonalidade</button>
+      : tone === 'disk' ? <button type="button" className="m-btn m-btn-sm" onClick={() => goReview(beat)}>Preparar envio</button>
+      : tone === 'idle' ? <button type="button" className="m-btn m-btn-quiet m-btn-sm" disabled={usingExamples || busy} onClick={() => goReview(beat)}>Revisar</button>
+      : <button type="button" className="m-btn m-btn-quiet m-btn-sm" onClick={() => toggleExpanded(beat.folder)}>Ver detalhes</button>;
+    const pendingPanel = !usingExamples && job && job.audioExported && job.output && !['key_queued', 'analyzing'].includes(job.state);
+    const hasExtras = !usingExamples && (!!audioJob || !!job || beat.needsTempoReview || beat.state !== 'ready');
+    const extras = hasExtras ? <>
+      {beat.state !== 'ready' && <span>{prettyState(beat.state)} · {beat.detail}</span>}
+      {beat.needsTempoReview && <span>Confira a diferença de BPM entre o FLP e o nome.</span>}
+      {audioJob && <div className="queue-key-result" role="status">
+        {['queued', 'analyzing', 'decoding'].includes(audioJob.state) ? <span>{audioJob.state === 'queued' ? 'Aguardando o Find Key' : 'Procurando a tonalidade…'}</span> : <span>{audioJob.error || (audioJob.state === 'cancelled' ? 'Find Key cancelado' : audioJob.state === 'title_key' ? 'Tonalidade do título preservada; análise ignorada.' : '')}</span>}
+        {audioJob.analysis && <><KeyResult result={audioJob.analysis} />{beat.missingKey !== false && reviewedKey(audioJob.analysis) && <button type="button" disabled={busy || audioBusy || exportBusy} onClick={() => void useAudioKey(beat, audioJob.analysis!)}>Usar estimativa na prévia do nome</button>}{beat.missingKey === false && <span>Tonalidade do título preservada.</span>}</>}
+      </div>}
+      {job?.keyAnalysis && <KeyResult result={job.keyAnalysis} />}
+      {job && <span title={job.output ? `${job.message}\n${job.output}` : job.message}>{job.message}</span>}
+      {pendingPanel && <DeliveryPanel key={JSON.stringify([job!.output, manualNames[beat.folder] || beat.namePreview || beat.folderName, nameTemplate])}
+        attempt={job!.output!} title={manualNames[beat.folder] || beat.namePreview || beat.folderName} template={nameTemplate}
+        candidate={job!.keyAnalysis?.candidate} disabled={browserPreview || busy || exportBusy || audioBusy} onBusy={deliveryBusy} delivered={job!.delivery} />}
+    </> : undefined;
+    return <FilaRow key={beat.folder} tone={tone} label={label} progress={progress} sub={sub} keyText={keyText} expanded={open} extras={extras}
+      bpm={beat.bpm != null ? String(beat.bpm) : '—'} action={action}
+      title={<QueueTitle value={job?.delivery?.finalName || manualNames[beat.folder] || (smartRename && (isAudio ? beat.namePreview : smartRenamePreview(true, beat.projectFile, beat.namePreview))) || beat.displayName || beat.folderName}
+        disabled={usingExamples || busy || exportBusy || audioBusy || beat.state !== 'ready'} onSave={name => setManualNames(items => ({ ...items, [beat.folder]: name }))} />}
+      remove={usingExamples ? undefined : () => { setFolders(items => items.filter(item => item.folder !== beat.folder)); setManualNames(items => { const next = { ...items }; delete next[beat.folder]; return next; }); }}
+      removeLabel={`Remover ${beat.folderName}`} />;
+  }
+
   const reviewNode = activeBeat && reviewIds[activeBeat.folder] ? <BeatReview key={activeBeat.folder}
     beat={activeBeat} beatId={reviewIds[activeBeat.folder]} existingNames={existingNames}
     initialName={manualNames[activeBeat.folder] || activeBeat.folderName}
@@ -603,164 +666,85 @@ export default function App() {
     </section>;
 
   return (
-    <div className="application">
-      <aside className="sidebar">
-        <div className="brand" aria-label="1CE Desktop">
-          <div className="brand-mark"><img src="/logo.png" alt="1CE logo" /></div>
-          <span className="brand-name">Desktop</span>
-        </div>
-
-        <div className="sidebar-navigation">
-          <div className="nav-label">SEÇÕES</div>
-          <nav aria-label="Workspace navigation">
-            {sections.map(({ id, label, Icon }) => (
-              <NavItem key={id} label={label} Icon={Icon} active={section === id} onClick={() => { setError(null); setSection(id); }} />
-            ))}
-          </nav>
-        </div>
-
-        <div className="sidebar-bottom">
-          <div className="sidebar-info">
-            <span className="service-dot" aria-hidden="true" />
-            <span className="sidebar-version">v0.2</span>
-          </div>
+    <div className="m-app">
+      <aside className="m-side">
+        <div className="m-brand" aria-label="1CE Desktop"><div className="m-brand-mark">1CE</div><span className="m-brand-name">Desktop</span></div>
+        <div className="m-nav-label">Seções</div>
+        <nav className="m-nav" aria-label="Seções">
+          {sections.map(({ id, label, Icon }) => (
+            <button key={id} type="button" className={`m-nav-item${section === id ? ' active' : ''}`} aria-current={section === id ? 'page' : undefined} onClick={() => { setError(null); setSection(id); }}>
+              <Icon size={16} strokeWidth={1.8} aria-hidden="true" />{label}
+            </button>
+          ))}
+        </nav>
+        <div className="m-side-bottom">
+          <span><span className={`m-dot${accountId ? '' : ' off'}`} />{accountId ? 'Conta conectada' : 'Conta não conectada'}</span>
+          <span>Versão {status?.version || '0.2.0-alpha.3'}</span>
         </div>
       </aside>
 
-      <main className="main-area">
+      <main className={`m-main${section === 'organize' ? '' : ' m-scroll'}${usingExamples ? ' samples' : ''}`}>
         {section === 'organize' ? (
-          <div className="page-content organize-page">
-            <header className="page-heading organize-heading">
-              <div>
-                <h1>Fila<span className="title-period">.</span></h1>
-                <p className="page-description">Arraste projetos e áudios. Exporte, encontre a tonalidade e deixe tudo pronto no disco.</p>
-              </div>
+          <>
+            <header className="m-head">
+              <div className="m-overline">Fila · {displayedFolders.length} {displayedFolders.length === 1 ? 'item' : 'itens'}</div>
+              <h1 className="m-title">Fila</h1>
+              <p className="m-desc">{displayedFolders.length === 0
+                ? 'Arraste pastas de projeto FL ou áudios WAV/MP3 para começar. Nada vai para a 1CE Library sem a sua confirmação.'
+                : `${exported} de ${projectsToRender.length} prontos no disco. O Find Key analisa o beat validado enquanto o próximo renderiza, com progresso por beat.`}</p>
             </header>
-
-            {error && (
-              <div className="error-banner" role="alert">
-                <CircleAlert size={17} /><span>{error}</span>
-                <button type="button" aria-label="Dismiss message" onClick={() => setError(null)}><X size={17} /></button>
-              </div>
-            )}
-            {renameMessage && <p className="rename-feedback" role="status">{renameMessage}</p>}
-            {recoveries.map(plan => <div className="rename-recovery" role="alert" key={plan.id}>
-              <strong>Interrupted rename</strong>
-              <p>{plan.oldFolder} → {plan.newFolder}</p>
-              <button type="button" disabled={busy || exportBusy || audioBusy} onClick={() => void recoverRename(plan)}>Recover rename</button>
+            {error && <div className="m-notice err" role="alert"><span>{error}</span><button type="button" onClick={() => setError(null)}>Fechar</button></div>}
+            {renameMessage && <div className="m-notice" role="status"><span>{renameMessage}</span></div>}
+            {recoveries.map(plan => <div className="m-notice" role="alert" key={plan.id}>
+              <span>Renomeação interrompida: {plan.oldFolder} → {plan.newFolder}</span>
+              <button type="button" disabled={busy || exportBusy || audioBusy} onClick={() => void recoverRename(plan)}>Recuperar</button>
             </div>)}
 
-            <div className="workspace-layout fila-layout">
-              <details className="export-settings-panel review-export-setup">
-                <summary>Export setup</summary>
-                <div className="setup-fields">
-                  <div className="setup-field">
-                    <div className="setup-field-heading">
-                      <label id="format-label">Audio format</label>
-                      <span className="setup-field-hint">Output preset</span>
-                    </div>
-                    <div className="format-switch" role="group" aria-labelledby="format-label">
-                      {(['wav', 'mp3', 'both'] as const).map((option) => (
-                        <button key={option} type="button" disabled={exportBusy} aria-pressed={audioFormat === option} className={audioFormat === option ? 'selected' : ''} onClick={() => setAudioFormat(option)}>
-                          {option === 'both' ? 'WAV + MP3' : option.toUpperCase()}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="setup-field setup-stems-field">
-                    <div>
-                      <strong>Export stems</strong>
-                      <p>Include separated tracks with your mix.</p>
-                    </div>
-                    <button className="stems-switch" type="button" role="switch" disabled={exportBusy} aria-label="Include stems in export preferences" aria-checked={includeStems} onClick={() => setIncludeStems((current) => !current)}><span /></button>
-                  </div>
-                  {<div className="setup-field setup-stems-field">
-                    <div>
-                      <strong>Smart Rename</strong>
-                      <p>{smartRename ? 'Review names in the queue, then use Rename.' : 'Preview names for projects and MP3/WAV beats, then rename in place.'}</p>
-                    </div>
-                    <button className="stems-switch" type="button" role="switch" aria-label="Smart Rename preview" disabled={busy || exportBusy || audioBusy} aria-checked={smartRename} onClick={toggleSmartRename}><span /></button>
-                  </div>}
+            {displayedFolders.length === 0 ? (
+              <section ref={queuePanelRef} className={`m-card m-drop${draggingFolders ? ' is-dragging' : ''}`} aria-label="Fila de beats">
+                <DropDisc />
+                <h2>Solte aqui</h2>
+                <p>Pastas com .flp ou arquivos WAV/MP3</p>
+                <div className="m-row" style={{ marginTop: 8 }}>
+                  <button type="button" className="m-btn" disabled={busy || browserPreview} onClick={() => void pickToQueue('folder')}>Escolher pasta</button>
+                  <button type="button" className="m-btn" disabled={busy || browserPreview} onClick={() => void pickToQueue('audio')}>Escolher áudio</button>
                 </div>
-              </details>
+              </section>
+            ) : (
+              <section ref={queuePanelRef} className={`m-card m-list${draggingFolders ? ' is-dragging' : ''}`} aria-label="Fila de beats">
+                <div className="m-grid m-lhead"><span>Projeto</span><span>BPM · tom</span><span>Estado</span><span style={{ textAlign: 'right' }}>Ação</span></div>
+                {displayedFolders.map(filaRow)}
+              </section>
+            )}
 
-              <aside ref={queuePanelRef} className={`beat-queue-panel${draggingFolders ? ' is-dragging' : ''}`} aria-labelledby="beat-queue-heading">
-                <div className="queue-heading">
-                  <div className="queue-heading-title">
-                    <span className="panel-overline">YOUR BEATS</span>
-                    <h2 id="beat-queue-heading">Beat queue <span className="count-pill">{displayedFolders.length}</span></h2>
-                  </div>
-                  <div className="queue-heading-status">
-                    <div className="queue-ready-count" aria-label={`${exported} of ${projectsToRender.length} projects finalized in this batch`}><strong>{exported}</strong><span> / {projectsToRender.length} projetos finalizados</span></div>
-                    {browserPreview && <button type="button" className="quiet-button" onClick={() => setShowExamples((current) => !current)}>{showExamples ? 'Hide examples' : 'Show examples'}</button>}
-                  </div>
+            <footer className="m-bar">
+              {displayedFolders.length === 0 ? (
+                <div className="m-row">
+                  <span className="m-muted">Formato</span>
+                  <button type="button" className={`m-chip${wavOn ? ' on' : ''}`} aria-pressed={wavOn} disabled={exportBusy} onClick={() => toggleFormat('wav')}>WAV</button>
+                  <button type="button" className={`m-chip${mp3On ? ' on' : ''}`} aria-pressed={mp3On} disabled={exportBusy} onClick={() => toggleFormat('mp3')}>MP3</button>
+                  <span className="m-sep" />
+                  <span className="m-muted">Incluir stems desta entrega</span>
+                  <button type="button" role="switch" aria-label="Incluir stems desta entrega" aria-checked={includeStems} disabled={exportBusy} className={`m-toggle${includeStems ? ' on' : ''}`} onClick={() => setIncludeStems(current => !current)} />
                 </div>
-                {usingExamples && <div className="queue-preview-notice"><span className="preview-mark" /> Preview data, not local files</div>}
-                <div className="queue-list">
-                  {displayedFolders.length === 0 ? (
-                    <div className="queue-empty">
-                      <div className="empty-art"><FolderClosed size={23} strokeWidth={1.4} /></div>
-                      <strong>No beats added</strong>
-                      <span>Drop MP3/WAV files or FL Studio project folders here.</span>
-                    </div>
-                  ) : displayedFolders.map((beat, index) => (
-                    <div className={`queue-row${activePath === beat.folder ? ' is-selected' : ''}`} key={beat.folder}>
-                      <button type="button" className="queue-file-symbol queue-review-select" aria-label={`Revisar ${beat.folderName}`}
-                        aria-pressed={activePath === beat.folder} title="Revisar beat" disabled={busy}
-                        onClick={() => { setError(null); setSelectedPath(beat.folder); setSection('review'); }}><FileAudio2 size={16} strokeWidth={1.6} /></button>
-                      <div className="queue-item-content">
-                        <div className="queue-item-top">
-                          <QueueTitle value={exportJobs.find(job => job.folder === beat.folder)?.delivery?.finalName || manualNames[beat.folder] || (smartRename && (isAudioBeat(beat) ? beat.namePreview : smartRenamePreview(true, beat.projectFile, beat.namePreview))) || beat.displayName || beat.folderName}
-                            disabled={busy || exportBusy || audioBusy || beat.state !== 'ready'} onSave={name => setManualNames(items => ({ ...items, [beat.folder]: name }))} />
-                          <span className={`beat-status beat-status-${statusFor(beat).tone}`}>{statusFor(beat).label}</span>
-                          {(audioStatus.jobs.some(job => job.path === beat.folder && ['analyzing', 'decoding'].includes(job.state)) || exportJobs.some(job => job.folder === beat.folder && ['preparing_source', 'rendering', 'validating', 'analyzing', 'preparing_delivery', 'delivering'].includes(job.state))) && <span className="export-spinner" role="status" aria-label="Processing" />}
-                          {beat.state !== 'ready' && <span className={'queue-status-dot ' + beat.state} title={prettyState(beat.state)} />}
-                        </div>
-                        <span className="queue-meta" title={beat.audioFile || beat.projectFile || beat.detail}>
-                          {isAudioBeat(beat) && <>{beat.audioFile?.split('.').pop()?.toUpperCase()}<span className="queue-meta-separator">·</span></>}
-                          {beat.bpm != null ? String(beat.bpm) + ' BPM' : 'BPM pending'}
-                          <span className="queue-meta-separator">·</span>
-                          {beat.keyHint || (beat.missingKey === false ? 'Key in title' : 'Key to review')}
-                        </span>
-                        {beat.needsTempoReview && <span className="queue-review-note">Review tempo mismatch</span>}
-                        {audioStatus.jobs.filter(job => job.path === beat.folder).map(job => <div key={job.path} className="queue-key-result" role="status">
-                          {['queued', 'analyzing', 'decoding'].includes(job.state) ? <><span>{job.state === 'queued' ? 'Waiting for Find Key' : 'Finding key…'}</span><progress className="queue-key-progress" aria-label={`Find Key progress for ${beat.folderName}`} max={100} value={job.progress ?? 0} /></> : <span>{job.error || (job.state === 'cancelled' ? 'Find Key cancelled' : job.state === 'title_key' ? 'Key from title preserved; analysis skipped.' : '')}</span>}
-                          {job.analysis && <><KeyResult result={job.analysis} />{beat.missingKey !== false && reviewedKey(job.analysis) && <button type="button" className="queue-find-key" disabled={busy || audioBusy || exportBusy} onClick={() => void useAudioKey(beat, job.analysis!)}>Use estimate in name preview</button>}{beat.missingKey === false && <span>Key from title preserved.</span>}</>}
-                        </div>)}
-                        {exportJobs.find(job => job.folder === beat.folder)?.keyAnalysis && <KeyResult result={exportJobs.find(job => job.folder === beat.folder)!.keyAnalysis!} />}
-                        {exportJobs.filter(job => job.folder === beat.folder).map(job => <span className={`queue-export-state ${job.state}`} role="status" key={job.folder} title={job.output ? `${job.message}\n${job.output}` : job.message}>
-                          {['queued','preparing_source','rendering','validating','key_queued','analyzing','preparing_delivery','delivering'].includes(job.state) && <span className="export-spinner" aria-hidden="true" />}{job.message}
-                          {job.state === 'analyzing' && <progress className="queue-key-progress" aria-label="Find Key analysis progress" max={100} value={job.keyProgress ?? 0} />}
-                        </span>)}
-                        {exportJobs.filter(job => job.folder === beat.folder && job.audioExported && job.output && !['key_queued', 'analyzing'].includes(job.state)).map(job => <DeliveryPanel
-                          key={JSON.stringify([job.output, manualNames[beat.folder] || beat.namePreview || beat.folderName, nameTemplate])}
-                          attempt={job.output!} title={manualNames[beat.folder] || beat.namePreview || beat.folderName} template={nameTemplate}
-                          candidate={job.keyAnalysis?.candidate} disabled={browserPreview || busy || exportBusy || audioBusy} onBusy={deliveryBusy} delivered={job.delivery} />)}
-                      </div>
-                      {usingExamples ? <span className="queue-index">{String(index + 1).padStart(2, '0')}</span> : (
-                        <button type="button" disabled={busy || exportBusy || audioBusy} className="remove-button" aria-label={'Remove ' + beat.folderName} title="Remove from queue" onClick={() => { setFolders(items => items.filter(item => item.folder !== beat.folder)); setManualNames(items => { const next = { ...items }; delete next[beat.folder]; return next; }); }}><X size={15} /></button>
-                      )}
-                    </div>
-                  ))}
+              ) : (
+                <div className="m-row">
+                  <span className="m-muted">Ações do lote</span>
+                  <button type="button" className="m-chip" disabled={!audioBusy && !queueActionState.findKey} onClick={() => void (audioBusy ? cancelAudioAnalysis() : findAudioKeys())} title="Analisa todos os WAV/MP3 sem exportar nem renomear">{audioBusy ? 'Cancelar Find Key' : 'Find Key'}</button>
+                  <button type="button" className="m-chip" disabled={!queueActionState.rename} onClick={() => void renameQueue()} title="Aplica os nomes revisados aos projetos e áudios">Renomear</button>
+                  <button type="button" className={`m-chip${smartRename ? ' on' : ''}`} aria-pressed={smartRename} disabled={busy || exportBusy || audioBusy} onClick={toggleSmartRename} title="Prévia de nomes inteligentes">Smart Rename</button>
+                  <span className="m-sep" />
+                  <button type="button" className={`m-chip${wavOn ? ' on' : ''}`} aria-pressed={wavOn} disabled={exportBusy} onClick={() => toggleFormat('wav')}>WAV</button>
+                  <button type="button" className={`m-chip${mp3On ? ' on' : ''}`} aria-pressed={mp3On} disabled={exportBusy} onClick={() => toggleFormat('mp3')}>MP3</button>
+                  <button type="button" className={`m-chip${includeStems ? ' on' : ''}`} aria-pressed={includeStems} disabled={exportBusy} onClick={() => setIncludeStems(current => !current)}>{includeStems ? 'Stems: ZIP automático' : 'Sem stems'}</button>
                 </div>
-                <div className="queue-footer">
-                  <QueueFooterActions actions={<>
-                    <button type="button" disabled={!queueActionState.rename} onClick={() => void renameQueue()} title="Apply reviewed names to projects and audio files">
-                      <Sparkles size={16} aria-hidden="true" /> Rename
-                    </button>
-                    <button type="button" disabled={!audioBusy && !queueActionState.findKey} onClick={() => void (audioBusy ? cancelAudioAnalysis() : findAudioKeys())} title="Analyze all MP3/WAV beats without exporting or renaming">
-                      <FileAudio2 size={16} aria-hidden="true" /> {audioBusy ? 'Cancel Key' : 'Find Key'}
-                    </button>
-                  </>}>
-                    <button className="primary-button" type="button" disabled={!exportBusy && !queueActionState.export} onClick={() => void (exportBusy ? cancelExport() : startExport())} title={exportBusy ? 'Cancel this export batch' : 'Export FL Studio projects in this queue'}>
-                      <ArrowDownToLine size={16} aria-hidden="true" /> {exportBusy ? 'Cancel' : 'Export'}
-                    </button>
-                  </QueueFooterActions>
-                  {(busy || exportBusy || audioBusy) && <p role="status">Processing&#8230;</p>}
-                </div>
-              </aside>
-            </div>
-          </div>
+              )}
+              <div className="m-row">
+                {displayedFolders.length > 0 && <button type="button" className="m-btn m-btn-quiet" disabled={browserPreview} onClick={() => void openCompactQueue()}>Ver fila compacta</button>}
+                <button type="button" className="m-btn m-btn-primary" disabled={usingExamples || (!exportBusy && !queueActionState.export)} onClick={() => void (exportBusy ? cancelExport() : startExport())} title={exportBusy ? 'Cancelar este lote' : 'Exportar os projetos FL da fila'}>{exportBusy ? 'Cancelar' : displayedFolders.length === 0 ? 'Exportar' : 'Exportar pendentes'}</button>
+              </div>
+            </footer>
+          </>
         ) : section === 'review' ? (
           <div className="page-content review-page">
             <header className="page-heading"><div><span className="overline">REVISAR</span><h1>Revisar</h1><p className="page-description">Escute, confira a tonalidade e o nome antes de enviar. Só abre o beat que você escolher.</p></div></header>
@@ -805,7 +789,6 @@ export default function App() {
           </div>
         )}
         <div hidden={section !== 'upload'}><UploadPanel draft={uploadDraft} onDraft={setUploadDraft} onBusy={setUploadBusy} disabled={browserPreview} />{error && <div className="error-banner" role="alert">{error}</div>}</div>
-        <footer className="footer"><span>1CE Desktop <span className="footer-separator">·</span> Alpha</span><span>Made for producers</span></footer>
       </main>
     </div>
   );
