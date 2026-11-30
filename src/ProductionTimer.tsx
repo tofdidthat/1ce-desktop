@@ -8,9 +8,10 @@ import { confirm } from '@tauri-apps/plugin-dialog';
 import { ArrowDownToLine, ChevronLeft, ChevronRight, Clock3, FileAudio2, FolderClosed, ListMusic, Pin, PinOff, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import { BEAT_QUEUE_EVENT, QUEUE_ACTION, QUEUE_ACTION_STATE, isAudioBeat, receiveBeatQueue, mergeQueuePaths, publishBeatQueue, readBeatQueue, type BeatFolder, type QueueActionState, type BeatQueueUpdate } from './beat-queue-state';
 import type { AudioStatus, AudioJob } from './audio-queue';
+import { beatStatus } from './beat-status';
 import './production-timer.css';
 
-type ExportJob = { folder: string; state: string; uploadReady: boolean; delivery: unknown | null };
+type ExportJob = { folder: string; state: string; uploadReady: boolean; delivery: unknown | null; audioExported?: boolean; keyAnalysis?: { candidate?: unknown } | null; keyProgress?: number | null };
 type ExportStatus = { jobs: ExportJob[] };
 const processingStates = new Set(['preparing_source', 'rendering', 'validating', 'analyzing', 'preparing_delivery', 'delivering']);
 
@@ -200,6 +201,12 @@ export function ProductionTimerPopover() {
           <div className="queue-file-symbol"><ListMusic size={14} strokeWidth={1.6} /></div>
           <div className="queue-item-content"><div className="queue-item-top"><strong title={beat.namePreview || beat.folderName}>{beat.namePreview || beat.folderName}</strong>{(exportJobs?.some(job => job.folder === beat.folder && processingStates.has(job.state)) || audioJobs.some(job => job.path === beat.folder && ['decoding', 'analyzing'].includes(job.state))) && <span className="export-spinner" role="status" aria-label="Processing" title="Processing" />}</div>
             <span className="queue-meta" title={beat.audioFile || beat.projectFile || beat.detail}>{isAudioBeat(beat) ? `${beat.audioFile?.split('.').pop()?.toUpperCase()} · ` : ''}{beat.bpm != null ? `${beat.bpm} BPM` : 'BPM pending'}<span className="queue-meta-separator">·</span>{beat.missingKey === false ? 'Key in title' : 'Key to review'}</span>
+            {(() => {
+              const job = exportJobs?.find(item => item.folder === beat.folder);
+              const audio = audioJobs.find(item => item.path === beat.folder);
+              const st = beatStatus(beat, job && { state: job.state, progress: job.keyProgress, audioExported: job.audioExported, delivery: job.delivery, keyAnalysis: job.keyAnalysis }, audio && { state: audio.state, progress: audio.progress });
+              return <span className={`beat-status beat-status-${st.tone}`}>{st.label}</span>;
+            })()}
             {audioJobs.filter(job => job.path === beat.folder).map(job => <span className="queue-meta" key={job.path}>{job.error || (job.analysis?.candidate ? `${job.analysis.candidate.root} ${job.analysis.candidate.mode} · review` : job.state === 'completed' ? 'Key inconclusive' : job.state === 'title_key' ? 'Key from title · skipped' : job.state)}</span>)}
             {beat.needsTempoReview && <span className="queue-review-note">Review tempo mismatch</span>}
           </div>
