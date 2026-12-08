@@ -5,7 +5,7 @@ import { emit, listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { confirm } from '@tauri-apps/plugin-dialog';
-import { ArrowDownToLine, ChevronLeft, ChevronRight, Clock3, FileAudio2, FolderClosed, ListMusic, Pin, PinOff, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowDownToLine, ChevronLeft, CloudUpload, ChevronRight, Clock3, FileAudio2, FolderClosed, ListMusic, Pin, PinOff, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import { BEAT_QUEUE_EVENT, QUEUE_ACTION, QUEUE_ACTION_STATE, isAudioBeat, receiveBeatQueue, mergeQueuePaths, publishBeatQueue, readBeatQueue, type BeatFolder, type QueueActionState, type BeatQueueUpdate } from './beat-queue-state';
 import type { AudioStatus, AudioJob } from './audio-queue';
 import { beatStatus } from './beat-status';
@@ -221,10 +221,17 @@ export function ProductionTimerPopover() {
           <button type="button" disabled={queueBusy || (!queueActions.analyzing && (!queueActions.findKey || queueActions.queue !== JSON.stringify(folders)))} onClick={() => void emit(QUEUE_ACTION, { action: queueActions.analyzing ? 'cancel' : 'findKey', queue: JSON.stringify(folders) })}>
             <FileAudio2 size={16} aria-hidden="true" /> {queueActions.analyzing ? 'Cancel Key' : 'Find Key'}
           </button>
-        </>}>
-          <button className="primary-button" type="button" disabled={queueBusy || (!queueActions.exporting && (!queueActions.export || queueActions.queue !== JSON.stringify(folders)))} onClick={() => void emit(QUEUE_ACTION, { action: queueActions.exporting ? 'cancel' : 'export', queue: JSON.stringify(folders) })}>
-            <ArrowDownToLine size={16} aria-hidden="true" /> {queueActions.exporting ? 'Cancel' : 'Export'}
+          <button type="button" disabled={queueActions.exporting || queueActions.uploading} onClick={() => void emit(QUEUE_ACTION, { action: 'mode', mode: queueActions.mode === 'upload' ? 'export' : 'upload', queue: '' })}>
+            {queueActions.mode === 'upload' ? <ArrowDownToLine size={16} aria-hidden="true" /> : <CloudUpload size={16} aria-hidden="true" />} {queueActions.mode === 'upload' ? 'Switch to Export' : 'Switch to Upload'}
           </button>
+        </>}>
+          {queueActions.mode === 'upload'
+            ? <button className="primary-button" type="button" title="Destination: 1CE Library (private)" disabled={queueBusy || (!queueActions.uploading && queueActions.connected && (!queueActions.upload || queueActions.queue !== JSON.stringify(folders)))} onClick={() => void emit(QUEUE_ACTION, { action: queueActions.uploading ? 'cancel' : queueActions.connected ? 'upload' : 'connect', queue: JSON.stringify(folders) })}>
+              <CloudUpload size={16} aria-hidden="true" /> {queueActions.uploading ? 'Cancel' : queueActions.connected ? 'Upload to 1CE' : 'Connect 1CE'}
+            </button>
+            : <button className="primary-button" type="button" disabled={queueBusy || (!queueActions.exporting && (!queueActions.export || queueActions.queue !== JSON.stringify(folders)))} onClick={() => void emit(QUEUE_ACTION, { action: queueActions.exporting ? 'cancel' : 'export', queue: JSON.stringify(folders) })}>
+              <ArrowDownToLine size={16} aria-hidden="true" /> {queueActions.exporting ? 'Cancel' : 'Export'}
+            </button>}
         </QueueFooterActions>
         {queueBusy && <p role="status">Scanning beats…</p>}
       </div>

@@ -14,6 +14,7 @@ import { BEAT_QUEUE_EVENT, QUEUE_ACTION, QUEUE_ACTION_STATE, analyzableBeat, exp
 import { reviewedKey, type KeyAnalysis, type AudioStatus, type AudioRenameResult } from './audio-queue';
 import { beatStatus } from './beat-status';
 import { DropDisc, FilaRow } from './FilaView';
+import { UPLOAD_DESTINATIONS, queueUploadItem, readQueueMode, uploadJobLabel, writeQueueMode, type QueueMode, type UploadJob } from './queue-upload';
 import {
   CircleHelp, CloudUpload, FolderClosed,
   Clock3, Headphones, HardDrive, ListMusic, Settings2, Timer,
@@ -83,6 +84,11 @@ export default function App() {
   const [section, setSection] = useState<Section>(readLastSection);
   const [uploadDraft, setUploadDraft] = useState<UploadDraft>(emptyUploadDraft);
   const [uploadBusy, setUploadBusy] = useState(false);
+  const [queueMode, setQueueModeState] = useState<QueueMode>(readQueueMode);
+  const [uploadJobs, setUploadJobs] = useState<Record<string, UploadJob>>({});
+  const [queueUploading, setQueueUploading] = useState(false);
+  const uploadCancel = useRef(false);
+  const setQueueMode = (mode: QueueMode) => { setQueueModeState(mode); writeQueueMode(mode); };
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [accountId, setAccountId] = useState<number | null>(null);
   const [explorerSignal, setExplorerSignal] = useState(0);
@@ -398,20 +404,62 @@ export default function App() {
     }
   }
 
-  const queueActionState = { queue: JSON.stringify(folders), busy, rename: !busy && !exportBusy && !audioBusy && !browserPreview && recoveries.length === 0 && folders.some(needsRename), export: !busy && !audioBusy && !browserPreview && !!status?.exportEngineReady && recoveries.length === 0 && folders.some(exportableBeat), exporting: exportBusy, findKey: !busy && !exportBusy && !audioBusy && !browserPreview && folders.some(analyzableBeat), analyzing: audioBusy, error };
-  const queueActionRef = useRef({ queueActionState, renameQueue, startExport, cancelExport, findAudioKeys, cancelAudioAnalysis });
-  queueActionRef.current = { queueActionState, renameQueue, startExport, cancelExport, findAudioKeys, cancelAudioAnalysis };
+  function queueBeatTitle(beat: BeatFolder) {
+    const job = exportJobs.find(item => item.folder === beat.folder);
+    return job?.delivery?.finalName || manualNames[beat.folder] || (smartRename && (isAudioBeat(beat) ? beat.namePreview : smartRenamePreview(true, beat.projectFile, beat.namePreview))) || beat.displayName || beat.folderName;
+  }
+  const uploadable = folders.flatMap(beat => {
+    const item = queueUploadItem(beat, queueBeatTitle(beat), exportJobs.find(job => job.folder === beat.folder)?.delivery);
+    return item && uploadJobs[beat.folder]?.state !== 'done' ? [{ beat, item }] : [];
+  });
+  async function connectUpload() {
+    if (browserPreview) return;
+    try { setError(null); setAccountId(await invoke<number>('authorize_desktop_upload')); } catch (cause) { setError(String(cause)); }
+  }
+  async function uploadQueue() {
+    if (browserPreview || queueUploading || busy || exportBusy || audioBusy || uploadBusy) return;
+    const account = accountId ?? await invoke<number | null>('desktop_upload_account').catch(() => null);
+    if (!account) { setError('Connect your 1CE account before uploading.'); return; }
+    const pending = uploadable;
+    if (!pending.length) return;
+    uploadCancel.current = false; setQueueUploading(true); setUploadBusy(true); setError(null);
+    setUploadJobs(jobs => ({ ...jobs, ...Object.fromEntries(pending.map(({ beat }) => [beat.folder, { state: 'queued', message: '' } as UploadJob])) }));
+    const failures: string[] = [];
+    try {
+      for (const { beat, item } of pending) {
+        if (uploadCancel.current) { setUploadJobs(jobs => { const next = { ...jobs }; if (next[beat.folder]?.state === 'queued') delete next[beat.folder]; return next; }); continue; }
+        setUploadJobs(jobs => ({ ...jobs, [beat.folder]: { state: 'uploading', message: '' } }));
+        try {
+          const result = await invoke<{ id: string; reused: boolean }>('upload_private_beat', { account, title: item.title, audioPath: item.audio, stemsPath: item.stems });
+          setUploadJobs(jobs => ({ ...jobs, [beat.folder]: { state: 'done', message: result.reused ? 'Already in 1CE Library' : 'In 1CE Library' } }));
+        } catch (cause) {
+          failures.push(`${item.title}: ${String(cause)}`);
+          setUploadJobs(jobs => ({ ...jobs, [beat.folder]: { state: 'error', message: String(cause) } }));
+          if (/reconnect/i.test(String(cause))) { uploadCancel.current = true; setAccountId(null); }
+        }
+      }
+    } finally {
+      setQueueUploading(false); setUploadBusy(false);
+      if (failures.length) setError(failures.join('\n'));
+    }
+  }
+  const queueActionState = { queue: JSON.stringify(folders), busy, rename: !busy && !exportBusy && !audioBusy && !queueUploading && !browserPreview && recoveries.length === 0 && folders.some(needsRename), export: !busy && !audioBusy && !queueUploading && !browserPreview && !!status?.exportEngineReady && recoveries.length === 0 && folders.some(exportableBeat), exporting: exportBusy, findKey: !busy && !exportBusy && !audioBusy && !queueUploading && !browserPreview && folders.some(analyzableBeat), analyzing: audioBusy, mode: queueMode, upload: !busy && !exportBusy && !audioBusy && !uploadBusy && !browserPreview && !!accountId && uploadable.length > 0, uploading: queueUploading, connected: !!accountId, error };
+  const queueActionRef = useRef({ queueActionState, renameQueue, startExport, cancelExport, findAudioKeys, cancelAudioAnalysis, uploadQueue, connectUpload, setQueueMode });
+  queueActionRef.current = { queueActionState, renameQueue, startExport, cancelExport, findAudioKeys, cancelAudioAnalysis, uploadQueue, connectUpload, setQueueMode };
   useEffect(() => { if (!browserPreview) void emit(QUEUE_ACTION_STATE, queueActionState); });
   useEffect(() => {
     if (browserPreview) return;
     let disposed = false; let stop: (() => void) | undefined;
-    void listen<{ action: string; queue: string }>(QUEUE_ACTION, ({ payload }) => {
+    void listen<{ action: string; queue: string; mode?: QueueMode }>(QUEUE_ACTION, ({ payload }) => {
       const current = queueActionRef.current;
       if (payload.action === 'state') void emit(QUEUE_ACTION_STATE, current.queueActionState);
+      else if (payload.action === 'mode' && (payload.mode === 'export' || payload.mode === 'upload') && !current.queueActionState.exporting && !current.queueActionState.uploading) current.setQueueMode(payload.mode);
+      else if (payload.action === 'connect' && !current.queueActionState.connected) void current.connectUpload();
+      else if (payload.action === 'upload' && canRunQueueAction('upload', current.queueActionState, payload.queue)) void current.uploadQueue();
       else if (payload.action === 'rename' && canRunQueueAction('rename', current.queueActionState, payload.queue)) void current.renameQueue();
       else if (payload.action === 'export' && canRunQueueAction('export', current.queueActionState, payload.queue)) void current.startExport();
       else if (payload.action === 'findKey' && canRunQueueAction('findKey', current.queueActionState, payload.queue)) void current.findAudioKeys();
-      else if (payload.action === 'cancel' && canRunQueueAction('cancel', current.queueActionState, payload.queue)) void (current.queueActionState.analyzing ? current.cancelAudioAnalysis() : current.cancelExport());
+      else if (payload.action === 'cancel' && canRunQueueAction('cancel', current.queueActionState, payload.queue)) { if (current.queueActionState.uploading) uploadCancel.current = true; else void (current.queueActionState.analyzing ? current.cancelAudioAnalysis() : current.cancelExport()); }
     }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; });
     return () => { disposed = true; stop?.(); };
   }, []);
@@ -611,7 +659,8 @@ export default function App() {
     const sample = usingExamples ? sampleRows[beat.folder] : undefined;
     const job = exportJobs.find(item => item.folder === beat.folder);
     const audioJob = audioStatus.jobs.find(item => item.path === beat.folder);
-    const st = sample ?? statusFor(beat);
+    const uploadJob = !sample && queueMode === 'upload' ? uploadJobs[beat.folder] : undefined;
+    const st = sample ?? (uploadJob ? uploadJobLabel(uploadJob) : statusFor(beat));
     const tone = st.tone;
     const label = st.label;
     const isAudio = isAudioBeat(beat);
@@ -629,7 +678,7 @@ export default function App() {
       : tone === 'idle' ? <button type="button" className="m-btn m-btn-quiet m-btn-sm" disabled={usingExamples || busy} onClick={() => goReview(beat)}>Review</button>
       : <button type="button" className="m-btn m-btn-quiet m-btn-sm" onClick={() => toggleExpanded(beat.folder)}>View details</button>;
     const pendingPanel = !usingExamples && job && job.audioExported && job.output && !['key_queued', 'analyzing'].includes(job.state);
-    const hasExtras = !usingExamples && (!!audioJob || !!job || beat.needsTempoReview || beat.state !== 'ready');
+    const hasExtras = !usingExamples && (!!audioJob || !!job || beat.needsTempoReview || beat.state !== 'ready' || uploadJob?.state === 'error');
     const extras = hasExtras ? <>
       {beat.state !== 'ready' && <span>{prettyState(beat.state)} · {beat.detail}</span>}
       {beat.needsTempoReview && <span>Check the BPM difference between the FLP and the name.</span>}
@@ -639,6 +688,7 @@ export default function App() {
       </div>}
       {job?.keyAnalysis && <KeyResult result={job.keyAnalysis} />}
       {job && <span title={job.output ? `${job.message}\n${job.output}` : job.message}>{job.message}</span>}
+      {uploadJob?.state === 'error' && <span>{uploadJob.message}</span>}
       {pendingPanel && <DeliveryPanel key={JSON.stringify([job!.output, manualNames[beat.folder] || beat.namePreview || beat.folderName, nameTemplate])}
         attempt={job!.output!} title={manualNames[beat.folder] || beat.namePreview || beat.folderName} template={nameTemplate}
         candidate={job!.keyAnalysis?.candidate} disabled={browserPreview || busy || exportBusy || audioBusy} onBusy={deliveryBusy} delivered={job!.delivery} />}
@@ -691,7 +741,9 @@ export default function App() {
               <h1 className="m-title">Queue</h1>
               <p className="m-desc">{displayedFolders.length === 0
                 ? 'Drop FL project folders or WAV/MP3 audio to get started. Nothing goes to the 1CE Library without your confirmation.'
-                : `${exported} of ${projectsToRender.length} ready on disk. Find Key analyzes the validated beat while the next one renders, with progress per beat.`}</p>
+                : queueMode === 'upload'
+                  ? `${uploadable.length} of ${displayedFolders.length} ready to upload to the 1CE Library as private. Export FL projects first; WAV/MP3 files go as they are.`
+                  : `${exported} of ${projectsToRender.length} ready on disk. Find Key analyzes the validated beat while the next one renders, with progress per beat.`}</p>
             </header>
             {error && <div className="m-notice err" role="alert"><span>{error}</span><button type="button" onClick={() => setError(null)}>Dismiss</button></div>}
             {renameMessage && <div className="m-notice" role="status"><span>{renameMessage}</span></div>}
@@ -718,7 +770,19 @@ export default function App() {
             )}
 
             <footer className="m-bar">
-              {displayedFolders.length === 0 ? (
+              <div className="m-row">
+              <div className="m-seg" role="radiogroup" aria-label="Queue mode">
+                {(['export', 'upload'] as const).map(mode => <button key={mode} type="button" role="radio" aria-checked={queueMode === mode} className={`m-seg-item${queueMode === mode ? ' on' : ''}`} disabled={exportBusy || queueUploading} onClick={() => setQueueMode(mode)}>{mode === 'export' ? 'Export' : 'Upload'}</button>)}
+              </div>
+              <span className="m-sep" />
+              {queueMode === 'upload' ? (
+                <div className="m-row">
+                  <span className="m-muted">Destination</span>
+                  {UPLOAD_DESTINATIONS.map(dest => <span key={dest.id} className="m-chip on" title="More destinations will come later">{dest.label} · {dest.detail}</span>)}
+                  <span className="m-sep" />
+                  {accountId ? <span className="m-muted">Account connected</span> : <button type="button" className="m-chip" disabled={browserPreview || queueUploading} onClick={() => void connectUpload()}>Connect 1CE</button>}
+                </div>
+              ) : displayedFolders.length === 0 ? (
                 <div className="m-row">
                   <span className="m-muted">Format</span>
                   <button type="button" className={`m-chip${wavOn ? ' on' : ''}`} aria-pressed={wavOn} disabled={exportBusy} onClick={() => toggleFormat('wav')}>WAV</button>
@@ -739,9 +803,12 @@ export default function App() {
                   <button type="button" className={`m-chip${includeStems ? ' on' : ''}`} aria-pressed={includeStems} disabled={exportBusy} onClick={() => setIncludeStems(current => !current)}>{includeStems ? 'Stems: automatic ZIP' : 'No stems'}</button>
                 </div>
               )}
+              </div>
               <div className="m-row">
                 {displayedFolders.length > 0 && <button type="button" className="m-btn m-btn-quiet" disabled={browserPreview} onClick={() => void openCompactQueue()}>Open compact queue</button>}
-                <button type="button" className="m-btn m-btn-primary" disabled={usingExamples || (!exportBusy && !queueActionState.export)} onClick={() => void (exportBusy ? cancelExport() : startExport())} title={exportBusy ? 'Cancel this batch' : 'Export the FL projects in the queue'}>{exportBusy ? 'Cancel' : displayedFolders.length === 0 ? 'Export' : 'Export pending'}</button>
+                {queueMode === 'upload'
+                  ? <button type="button" className="m-btn m-btn-primary" disabled={usingExamples || (!queueUploading && !queueActionState.upload)} onClick={() => { if (queueUploading) uploadCancel.current = true; else void uploadQueue(); }} title={queueUploading ? 'Stop after the current beat' : !accountId ? 'Connect your 1CE account first' : uploadable.length ? 'Upload the ready beats to your 1CE Library as private' : 'Export FL projects first or add WAV/MP3 files'}>{queueUploading ? 'Cancel' : uploadable.length ? `Upload ${uploadable.length} to 1CE` : 'Upload to 1CE'}</button>
+                  : <button type="button" className="m-btn m-btn-primary" disabled={usingExamples || (!exportBusy && !queueActionState.export)} onClick={() => void (exportBusy ? cancelExport() : startExport())} title={exportBusy ? 'Cancel this batch' : 'Export the FL projects in the queue'}>{exportBusy ? 'Cancel' : displayedFolders.length === 0 ? 'Export' : 'Export pending'}</button>}
               </div>
             </footer>
           </>
