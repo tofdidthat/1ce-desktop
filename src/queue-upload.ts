@@ -3,6 +3,7 @@
 import type { BeatFolder } from './beat-queue-state';
 
 export type QueueMode = 'export' | 'upload';
+export type UploadDraft = { audio: string; stems: string; title: string; project: string };
 export type UploadDestination = { id: '1ce'; label: string; detail: string };
 export const UPLOAD_DESTINATIONS: readonly UploadDestination[] = [{ id: '1ce', label: '1CE Library', detail: 'Private' }];
 export const QUEUE_MODE_KEY = 'onece.queueMode';

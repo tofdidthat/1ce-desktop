@@ -6,7 +6,7 @@ import { reviewedKey, type KeyAnalysis } from './audio-queue';
 import { audioStem, generatedTitle, metadataOnly, readReviewPreference, reviewAudioBlob, reviewTitleKey, reviewUploadDraft, selectedAudio, writeReviewPreference, type Local, type Outcome, type Preview } from './beat-review-model';
 import type { BeatFolder } from './beat-queue-state';
 import type { DeliveryReceipt } from './DeliveryPanel';
-import type { UploadDraft } from './UploadPanel';
+import type { UploadDraft } from './queue-upload';
 import './beat-review.css';
 
 type Props = {
@@ -230,7 +230,7 @@ export function BeatReview({ beat, beatId, existingNames, initialName, smartRena
     <div className="review-actions">
       <button type="button" className="review-button" disabled={locked || browserPreview || !editedName || !localReady || localUnchanged} onClick={() => void renameLocally()}>Rename locally</button>
       <button type="button" className="review-button" disabled={locked || browserPreview || !upload?.audio || !editedName}
-        onClick={() => { if (upload?.audio) onUpload(upload); }}>Review upload to 1CE</button>
+        title="Upload this beat to your 1CE Library as private" onClick={() => { if (upload?.audio) onUpload(upload); }}>Upload to 1CE</button>
     </div>
     {notice && <p className={notice.error ? 'review-error' : 'review-notice'} role={notice.error ? 'alert' : 'status'}>{notice.text}</p>}
   </section>;
