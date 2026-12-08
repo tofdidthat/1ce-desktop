@@ -1,6 +1,6 @@
 import type { BeatFolder } from './beat-queue-state';
 import type { DeliveryReceipt } from './DeliveryPanel';
-import type { UploadDraft } from './UploadPanel';
+import type { UploadDraft } from './queue-upload';
 
 export type Project = { id: string; name: string };
 export type Track = { id: string; group: string; name: string; path: string; parentId: string | null; created: number; modified: number };

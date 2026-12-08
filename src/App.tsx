@@ -9,19 +9,18 @@ import { BeatReview } from './BeatReview';
 import { readReviewPreference, writeReviewPreference, type Outcome } from './beat-review-model';
 import { DeliveryPanel, DeliveryRecovery, type DeliveryReceipt } from './DeliveryPanel';
 import { ProductionTimerHistory, type TimerSnapshot } from './ProductionTimer';
-import { emptyUploadDraft, UploadPanel, type UploadDraft } from './UploadPanel';
 import { BEAT_QUEUE_EVENT, QUEUE_ACTION, QUEUE_ACTION_STATE, analyzableBeat, exportableBeat, isAudioBeat, receiveBeatQueue, mergeQueuePaths, canRunQueueAction, publishBeatQueue, readBeatQueue, type BeatFolder, type BeatQueueUpdate } from './beat-queue-state';
 import { reviewedKey, type KeyAnalysis, type AudioStatus, type AudioRenameResult } from './audio-queue';
 import { beatStatus } from './beat-status';
 import { DropDisc, FilaRow } from './FilaView';
-import { UPLOAD_DESTINATIONS, queueUploadItem, readQueueMode, uploadJobLabel, writeQueueMode, type QueueMode, type UploadJob } from './queue-upload';
+import { UPLOAD_DESTINATIONS, queueUploadItem, readQueueMode, uploadJobLabel, writeQueueMode, type QueueMode, type UploadDraft, type UploadJob } from './queue-upload';
 import {
   CircleHelp, CloudUpload, FolderClosed,
   Clock3, Headphones, HardDrive, ListMusic, Settings2, Timer,
 } from 'lucide-react';
 
-type Section = 'organize' | 'timer' | 'review' | 'upload' | 'settings';
-const sectionIds: Section[] = ['organize', 'timer', 'review', 'upload', 'settings'];
+type Section = 'organize' | 'timer' | 'review' | 'settings';
+const sectionIds: Section[] = ['organize', 'timer', 'review', 'settings'];
 // Reopen the last section; the queue is the first-run default.
 function readLastSection(): Section {
   try {
@@ -38,7 +37,6 @@ type ExportJob = { folder: string; state: string; message: string; output: strin
 type ExportStatus = { jobs: ExportJob[]; running: boolean };
 type ExplorerRequest = { action: 'export' | 'upload'; path: string };
 type ExplorerSelection = { folder: string; project: string; audio: string | null };
-const pathName = (path: string) => path.split(/[\\/]/).at(-1)?.toLowerCase();
 const defaultTemplate = '{name} {bpm} {key} {producer}';
 
 const browserPreview = typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window);
@@ -61,7 +59,6 @@ const sections = [
   { id: 'organize', label: 'Queue', Icon: ListMusic },
   { id: 'timer', label: 'Produce', Icon: Timer },
   { id: 'review', label: 'Review', Icon: Headphones },
-  { id: 'upload', label: 'Send', Icon: CloudUpload },
   { id: 'settings', label: 'Settings', Icon: Settings2 },
 ] as const;
 
@@ -82,11 +79,11 @@ function KeyResult({ result }: { result: KeyAnalysis }) {
 
 export default function App() {
   const [section, setSection] = useState<Section>(readLastSection);
-  const [uploadDraft, setUploadDraft] = useState<UploadDraft>(emptyUploadDraft);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [queueMode, setQueueModeState] = useState<QueueMode>(readQueueMode);
   const [uploadJobs, setUploadJobs] = useState<Record<string, UploadJob>>({});
   const [queueUploading, setQueueUploading] = useState(false);
+  const [reviewNotice, setReviewNotice] = useState('');
   const uploadCancel = useRef(false);
   const setQueueMode = (mode: QueueMode) => { setQueueModeState(mode); writeQueueMode(mode); };
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -174,19 +171,16 @@ export default function App() {
         const requests = await invoke<ExplorerRequest[]>('take_explorer_requests');
         let queue = folders;
         for (const request of requests) {
-          setSection(request.action === 'export' ? 'organize' : 'upload');
+          setSection('organize');
           try {
             const selection = await invoke<ExplorerSelection>('resolve_explorer_selection', { path: request.path });
-            if (request.action === 'upload') {
-              const receipt = exportJobs.find(job => job.folder.toLowerCase() === selection.folder.toLowerCase() && job.delivery?.uploadReady)?.delivery;
-              const name = receipt?.finalName.toLowerCase();
-              const audio = receipt?.destinations.find(path => pathName(path) === `${name}.mp3`)
-                || receipt?.destinations.find(path => pathName(path) === `${name}.wav`) || selection.audio || '';
-              const stems = receipt?.destinations.find(path => /\.zip$/i.test(path)) || '';
-              setUploadDraft({ audio, stems, title: receipt?.finalName || selection.project.replace(/\.flp$/i, ''), project: selection.project });
-            } else {
-              const [beat] = await invoke<BeatFolder[]>('scan_beat_folders', { paths: [selection.folder], template: nameTemplate });
-              if (!beat || beat.projectFile !== selection.project) throw new Error('The project selection changed. Open it from Explorer again.');
+            {
+              // Upload from Explorer: the exported project goes to the Queue in Upload mode; without an export, its rendered audio does.
+              const delivered = exportJobs.some(job => job.folder.toLowerCase() === selection.folder.toLowerCase() && job.delivery?.uploadReady);
+              const useAudio = request.action === 'upload' && !delivered && !!selection.audio;
+              const [beat] = await invoke<BeatFolder[]>('scan_beat_folders', { paths: [useAudio ? selection.audio : selection.folder], template: nameTemplate });
+              if (!beat || (!useAudio && beat.projectFile !== selection.project)) throw new Error('The project selection changed. Open it from Explorer again.');
+              if (request.action === 'upload') setQueueMode('upload');
               const same = (item: BeatFolder) => item.folder.toLowerCase() === beat.folder.toLowerCase();
               if (queue.length >= 250 && !queue.some(same)) throw new Error('The Beat Queue is full. Remove a beat and try again.');
               queue = queue.some(same) ? queue.map(item => same(item) ? beat : item) : [...queue, beat];
@@ -195,7 +189,6 @@ export default function App() {
             }
             setError(null);
           } catch (cause) {
-            if (request.action === 'upload') setUploadDraft(emptyUploadDraft);
             setError(String(cause));
           }
         }
@@ -412,6 +405,26 @@ export default function App() {
     const item = queueUploadItem(beat, queueBeatTitle(beat), exportJobs.find(job => job.folder === beat.folder)?.delivery);
     return item && uploadJobs[beat.folder]?.state !== 'done' ? [{ beat, item }] : [];
   });
+  async function uploadFromReview(folder: string, draft: UploadDraft) {
+    if (browserPreview || queueUploading || uploadBusy || !draft.audio || !draft.title.trim()) return;
+    const account = accountId ?? await invoke<number | null>('desktop_upload_account').catch(() => null);
+    if (!account) { setError('Connect your 1CE account first (Settings or the Queue in Upload mode).'); return; }
+    setError(null); setReviewNotice('Uploading to your 1CE Library…'); setUploadBusy(true);
+    setUploadJobs(jobs => ({ ...jobs, [folder]: { state: 'uploading', message: '' } }));
+    try {
+      const result = await invoke<{ id: string; reused: boolean }>('upload_private_beat', { account, title: draft.title.trim(), audioPath: draft.audio, stemsPath: draft.stems || null });
+      setUploadJobs(jobs => ({ ...jobs, [folder]: { state: 'done', message: result.reused ? 'Already in 1CE Library' : 'In 1CE Library' } }));
+      setReviewNotice(result.reused ? 'This audio is already in your private 1CE Library. The existing beat was kept.' : 'Beat saved to your private 1CE Library.');
+    } catch (cause) {
+      setUploadJobs(jobs => ({ ...jobs, [folder]: { state: 'error', message: String(cause) } }));
+      setReviewNotice(''); setError(String(cause));
+      if (/reconnect/i.test(String(cause))) setAccountId(null);
+    } finally { setUploadBusy(false); }
+  }
+  async function disconnectUpload() {
+    if (browserPreview || uploadBusy) return;
+    try { await invoke('disconnect_desktop_upload'); setAccountId(null); } catch (cause) { setError(String(cause)); }
+  }
   async function connectUpload() {
     if (browserPreview) return;
     try { setError(null); setAccountId(await invoke<number>('authorize_desktop_upload')); } catch (cause) { setError(String(cause)); }
@@ -707,7 +720,7 @@ export default function App() {
     smartRename={smartRename} toggleSmartRename={toggleSmartRename} template={nameTemplate}
     browserPreview={browserPreview} busy={busy || exportBusy || audioBusy || uploadBusy} setBusy={deliveryBusy}
     delivery={exportJobs.find(job => job.folder === activeBeat.folder && job.delivery?.uploadReady)?.delivery}
-    onUpload={draft => { setError(null); setUploadDraft(draft); setSection('upload'); }}
+    onUpload={draft => void uploadFromReview(activeBeat.folder, draft)}
     onRenamed={(outcome, title) => reviewRenamed(activeBeat, outcome, title)} onRecovery={loadRecoveries} />
     : <section className="beat-review-panel" aria-labelledby="beat-review-heading">
       <h2 id="beat-review-heading">No beat selected</h2>
@@ -816,9 +829,10 @@ export default function App() {
           <div className="page-content review-page">
             <header className="page-heading"><div><span className="overline">REVIEW</span><h1>Review</h1><p className="page-description">Listen, check the key and the name before uploading. Only the beat you pick opens here.</p></div></header>
             {error && <div className="error-banner" role="alert">{error}</div>}
+            {reviewNotice && <div className="m-notice" role="status"><span>{reviewNotice}</span><button type="button" onClick={() => setReviewNotice('')}>Dismiss</button></div>}
             <div className="beat-review-column">{reviewNode}</div>
           </div>
-        ) : section === 'upload' ? null : section === 'timer' ? (
+        ) : section === 'timer' ? (
           <div className="page-content"><ProductionTimerHistory key={timerHistoryVersion} /></div>
         ) : (
           <div className="page-content">
@@ -842,6 +856,7 @@ export default function App() {
                   </div>)}
                 </div>
               </div>
+              <div className="setting-row"><div className="setting-icon"><CloudUpload size={19} /></div><div className="setting-copy"><strong>1CE account</strong><span>{accountId ? 'Connected. Uploads from the Queue and Review go to your 1CE Library as private.' : 'Connect to upload beats to your 1CE Library from the Queue or Review.'}</span></div><button type="button" className="quiet-button" disabled={browserPreview || uploadBusy} onClick={() => void (accountId ? disconnectUpload() : connectUpload())}>{accountId ? 'Disconnect' : 'Connect'}</button></div>
               <div className="setting-row"><div className="setting-icon"><HardDrive size={19} /></div><div className="setting-copy"><strong>FL Studio</strong><span title={exportConfig.executable}>{exportConfig.executable || 'Select your installed FL Studio executable.'}</span></div><button type="button" className="quiet-button" disabled={browserPreview || busy || exportBusy} onClick={() => void chooseExportPath('executable')}>Choose</button></div>
               <div className="setting-row"><button type="button" className="setting-icon setting-icon-button" aria-label="Open timer history" title="Open timer history" onClick={() => { setError(null); setSection('timer'); }}><Clock3 size={19} /></button><div className="setting-copy"><strong>Production Timer — Show in Windows tray</strong><span>Track Beat, Loop, and Mix sessions. Closing the compact window keeps the current session available.</span></div><button className="stems-switch" type="button" role="switch" aria-label="Show Production Timer in Windows tray" aria-checked={timerSettings?.enabled || false} disabled={browserPreview || !timerSettings} onClick={() => {
                 void invoke<TimerSnapshot>('set_production_timer_enabled', { enabled: !timerSettings?.enabled }).then(setTimerSettings).catch(cause => setError(String(cause)));
@@ -855,7 +870,6 @@ export default function App() {
             {error && <div className="error-banner" role="alert">{error}</div>}
           </div>
         )}
-        <div hidden={section !== 'upload'}><UploadPanel draft={uploadDraft} onDraft={setUploadDraft} onBusy={setUploadBusy} disabled={browserPreview} />{error && <div className="error-banner" role="alert">{error}</div>}</div>
       </main>
     </div>
   );
