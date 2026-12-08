@@ -116,3 +116,11 @@ html.timer-view .timer-popover.queue-mode .primary-button{background:#a78bfa;bor
 html.timer-view .timer-popover.queue-mode .primary-button:hover{background:#b9a1ff}
 html.timer-view .timer-popover.queue-mode .queue-footer-actions button:not(.primary-button){background:rgba(255,255,255,.06);border:0;color:#e9e9ed;border-radius:9px}
 html.timer-view .timer-queue-add{background:rgba(255,255,255,.06);border:0;color:#cdbfff;border-radius:8px}
+
+/* T116 queue mode switch */
+.m-seg{display:inline-flex;gap:2px;padding:2px;border-radius:999px;background:rgba(255,255,255,.05)}
+.m-seg-item{height:24px;padding:0 12px;border:0;border-radius:999px;background:transparent;color:#9d9bab;font-size:11px;font-weight:550;cursor:pointer}
+.m-seg-item:hover:not(:disabled){color:#e4ddff}
+.m-seg-item.on{background:rgba(185,161,255,.22);color:#f1edff}
+.m-seg-item:disabled{opacity:.45;cursor:default}
+.m-seg-item.on:disabled{opacity:.8}

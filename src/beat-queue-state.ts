@@ -29,7 +29,7 @@ export const isOwnQueueUpdate = (update: BeatQueueUpdate) => update.source === B
 export function receiveBeatQueue(current: BeatFolder[], update: BeatQueueUpdate): BeatFolder[] {
   return isOwnQueueUpdate(update) || JSON.stringify(current) === JSON.stringify(update.folders) ? current : update.folders;
 }
-export type QueueActionState = { queue: string; rename: boolean; export: boolean; exporting: boolean; findKey?: boolean; analyzing?: boolean; busy?: boolean; error: string | null };
+export type QueueActionState = { queue: string; rename: boolean; export: boolean; exporting: boolean; findKey?: boolean; analyzing?: boolean; busy?: boolean; mode?: 'export' | 'upload'; upload?: boolean; uploading?: boolean; connected?: boolean; error: string | null };
 
 export const isAudioBeat = (beat: BeatFolder) => beat.kind === 'audio';
 export const exportableBeat = (beat: BeatFolder) => !isAudioBeat(beat) && beat.state === 'ready' && !!beat.projectFile;
@@ -62,8 +62,8 @@ export async function publishBeatQueue(folders: BeatFolder[]) {
   try { await emit(BEAT_QUEUE_EVENT, { folders, source: BEAT_QUEUE_SOURCE }); } catch { /* browser preview or closed peer */ }
 }
 
-export function canRunQueueAction(action: 'rename' | 'export' | 'findKey' | 'cancel', state: QueueActionState, queue: string): boolean {
-  if (action === 'cancel') return state.exporting || !!state.analyzing;
-  if (state.queue !== queue || state.exporting || state.analyzing || state.busy) return false;
-  return action === 'rename' ? state.rename : action === 'findKey' ? !!state.findKey : state.export;
+export function canRunQueueAction(action: 'rename' | 'export' | 'findKey' | 'upload' | 'cancel', state: QueueActionState, queue: string): boolean {
+  if (action === 'cancel') return state.exporting || !!state.analyzing || !!state.uploading;
+  if (state.queue !== queue || state.exporting || state.analyzing || state.uploading || state.busy) return false;
+  return action === 'rename' ? state.rename : action === 'findKey' ? !!state.findKey : action === 'upload' ? !!state.upload : state.export;
 }
